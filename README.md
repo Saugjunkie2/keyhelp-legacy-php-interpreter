@@ -28,7 +28,7 @@ KeyHelp bietet PHP 5.6 nur bis Debian 12 an. Dieses Projekt richtet KeyHelps eig
 - Debian 13 (amd64) mit installiertem KeyHelp; geprüft mit KeyHelp 26.2 (Build 3756)
 - Zugang als root, Internetzugang zu `github.com`, `lizenz.retrowork.de`, `repo.keyhelp.de` und den Debian-Spiegeln
 - rund 400 MB frei unter `/opt`, für ein Update rund 700 MB, dazu 200 MB unter `/var/tmp`
-- `openssl` und `curl` oder `wget` (auf KeyHelp-Servern vorhanden); zum Installieren dazu `flock`, `cmp`, `sync` und `timeout` aus den Grundpaketen von Debian
+- `openssl`, `timeout` und `curl` oder `wget` (auf KeyHelp-Servern vorhanden); zum Installieren dazu `flock`, `cmp` und `sync` aus den Grundpaketen von Debian
 
 ## Installation
 
@@ -38,7 +38,7 @@ Als root auf dem Server:
 curl -fsSL https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases/latest/download/install.sh | bash
 ```
 
-`install.sh` prüft die Signatur des Releases und jede Datei, fragt den zweiten Kanal nach der Freigabe und startet erst dann den Installer. Ohne gültige Signatur oder Freigabe ändert es nichts; nur `--ohne-zweiten-kanal` lässt die Freigabe und damit auch einen Widerruf ungeprüft. Danach im Panel bei der Domain die PHP-Version 5.6 wählen.
+`install.sh` prüft die Signatur des Releases und jede Datei, fragt den zweiten Kanal nach der Freigabe und startet erst dann den Installer. Ohne gültige Signatur ändert es nichts. Ohne Freigabe installiert es nichts; ein installierender Lauf hat dann aber schon die Sperrdateien unter `/run` und, wenn er fehlte, den Zustandsordner `/var/lib/khli-php56` angelegt und dort die Generation einer gültig signierten Freigabeliste festgehalten ([docs/signatur.md](docs/signatur.md)). Nur `--ohne-zweiten-kanal` lässt die Freigabe und damit auch einen Widerruf ungeprüft. Danach im Panel bei der Domain die PHP-Version 5.6 wählen.
 
 Dieser Befehl vertraut GitHub und der verschlüsselten Verbindung dorthin: Ein manipuliertes `install.sh` könnte jede Prüfung weglassen. Wer das nicht will, prüft `install.sh` vor dem Start mit dem Schlüssel vom zweiten Kanal. Unabhängig von GitHub ist das nur, wenn der folgende Block von der Seite des zweiten Kanals stammt (https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/), denn dieses README liegt selbst auf GitHub; dort steht derselbe Block:
 
@@ -62,7 +62,7 @@ KeyHelp könnte sein 5.6-Paket für Debian 12 eines Tages entfernen. Wer vorsorg
 
 ## Aktualisieren
 
-Derselbe Befehl wie bei der Installation spielt das neueste Release ein (`update`). Ein älteres Release über ein neueres spielt `install.sh` nur mit `--aelter-erlauben` ein. Die 5.6-Websites sind beim Tausch einige Sekunden nicht erreichbar; misslingt etwas, holt der Installer den bisherigen Stand zurück und sagt, ob das vollständig gelang. Automatische Updates sind geplant, siehe [CHANGELOG.md](CHANGELOG.md).
+Derselbe Befehl wie bei der Installation spielt das neueste Release ein (`update`). Ein älteres Release über ein neueres spielt `install.sh` nur mit `--aelter-erlauben` ein. Die 5.6-Websites sind beim Tausch einige Sekunden nicht erreichbar; misslingt etwas, holt der Installer den bisherigen Stand zurück und sagt, ob das vollständig gelang. Ausnahme: Lässt sich dabei der neue Dienst nicht anhalten, benennt er nichts um, lässt den neuen Ordner mit dem Vermerk „fehlerhaft" stehen und sagt, was zu tun ist. Das erste Update eines Servers mit 0.4.17 baut den Interpreter ganz neu auf (voller Zweig), weil dessen Zustand die Tabelle der Verknüpfungen noch nicht hat. Automatische Updates sind geplant, siehe [CHANGELOG.md](CHANGELOG.md).
 
 ## Prüfen, Status, Entfernen
 
@@ -88,7 +88,7 @@ Derselbe Fingerabdruck und der Schlüssel stehen auf dem zweiten Kanal `https://
 
 ## Was geprüft ist
 
-Die Zahlen gelten für Release 0.4.17 (Installer 0.4.17, `install.sh` 1.1.1). Die Tests der Fassung 0.4.18 laufen; ihre Zahlen stehen hier mit dem Release. Ergänzungssatz 1.1.0 und KeyHelps Paket sind seit Release 0.4.15 unverändert; Funktionsvergleich, Einsatz unter KeyHelp und Loader gelten deshalb weiter.
+Die Zahlen gelten für Release 0.4.17 (Installer 0.4.17, `install.sh` 1.1.1). Die Tests der Fassung 0.4.18 folgen noch; ihre Zahlen stehen hier mit dem Release. Ergänzungssatz 1.1.0 und KeyHelps Paket sind seit Release 0.4.15 unverändert; Funktionsvergleich, Einsatz unter KeyHelp und Loader gelten deshalb weiter.
 
 | Prüfung | Ergebnis | Wie geprüft |
 |---|---|---|

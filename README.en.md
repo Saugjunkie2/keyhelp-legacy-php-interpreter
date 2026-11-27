@@ -28,7 +28,7 @@ KeyHelp offers PHP 5.6 only up to Debian 12. This project sets up KeyHelp's own 
 - Debian 13 (amd64) with KeyHelp installed; tested with KeyHelp 26.2 (build 3756)
 - root access, internet access to `github.com`, `lizenz.retrowork.de`, `repo.keyhelp.de` and the Debian mirrors
 - about 400 MB free in `/opt`, about 700 MB for an update, plus 200 MB in `/var/tmp`
-- `openssl` and `curl` or `wget` (present on KeyHelp servers); for installing also `flock`, `cmp`, `sync` and `timeout` from Debian's base packages
+- `openssl`, `timeout` and `curl` or `wget` (present on KeyHelp servers); for installing also `flock`, `cmp` and `sync` from Debian's base packages
 
 ## Installation
 
@@ -38,7 +38,7 @@ As root on the server:
 curl -fsSL https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases/latest/download/install.sh | bash
 ```
 
-`install.sh` verifies the release signature and every file, asks the second channel for the approval and only then starts the installer. Without a valid signature or approval it changes nothing; only `--ohne-zweiten-kanal` leaves the approval, and with it a revocation, unchecked. Afterwards select PHP version 5.6 for the domain in the panel.
+`install.sh` verifies the release signature and every file, asks the second channel for the approval and only then starts the installer. Without a valid signature it changes nothing. Without approval it installs nothing; an installing run has then already created the lock files in `/run` and, if it was missing, the state directory `/var/lib/khli-php56`, and recorded the generation of a validly signed release list there ([docs/en/signing.md](docs/en/signing.md)). Only `--ohne-zweiten-kanal` leaves the approval, and with it a revocation, unchecked. Afterwards select PHP version 5.6 for the domain in the panel.
 
 This command trusts GitHub and the encrypted connection to it: a manipulated `install.sh` could skip every check. If you do not want that, verify `install.sh` before starting it, with the key from the second channel. This is independent of GitHub only if you take the following block from the second channel's page (https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/), because this README itself is on GitHub; the same block is shown there:
 
@@ -62,7 +62,7 @@ KeyHelp might remove its 5.6 package for Debian 12 one day. To be prepared, keep
 
 ## Updating
 
-Running the installation command again installs the newest release (`update`). `install.sh` installs an older release over a newer one only with `--aelter-erlauben`. The 5.6 websites are unreachable for a few seconds during the swap; if anything fails, the installer restores the previous state and says whether that succeeded completely. Automatic updates are planned, see [CHANGELOG.md](CHANGELOG.md).
+Running the installation command again installs the newest release (`update`). `install.sh` installs an older release over a newer one only with `--aelter-erlauben`. The 5.6 websites are unreachable for a few seconds during the swap; if anything fails, the installer restores the previous state and says whether that succeeded completely. Exception: if the new service cannot be stopped during that, it renames nothing, leaves the new directory marked as faulty and says what to do. The first update of a server with 0.4.17 rebuilds the interpreter completely (full branch), because its state does not yet have the table of links. Automatic updates are planned, see [CHANGELOG.md](CHANGELOG.md).
 
 ## Check, status, removal
 
@@ -88,7 +88,7 @@ The same fingerprint and the key are published on the second channel `https://li
 
 ## What has been tested
 
-The figures apply to release 0.4.17 (installer 0.4.17, `install.sh` 1.1.1). The tests of version 0.4.18 are running; their figures will appear here with the release. Supplement 1.1.0 and KeyHelp's package are unchanged since release 0.4.15; the functional comparison, use with KeyHelp and the loaders therefore still apply.
+The figures apply to release 0.4.17 (installer 0.4.17, `install.sh` 1.1.1). The tests of version 0.4.18 are still to follow; their figures will appear here with the release. Supplement 1.1.0 and KeyHelp's package are unchanged since release 0.4.15; the functional comparison, use with KeyHelp and the loaders therefore still apply.
 
 | Test | Result | How |
 |---|---|---|

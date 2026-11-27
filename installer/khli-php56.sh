@@ -35,8 +35,9 @@
 #              zurück, wenn das Ziel fehlt, sonst bleibt er mit Warnung liegen, bis uninstall ihn entfernt;
 #              ab 0.4.18 baut dieser update danach in jedem Fall neu auf (TAUSCH=offen im Zustand), und
 #              liegen mehrere Reste mit bisherigem Ordner vor, bricht er ab, ohne einen zurückzulegen;
-#              getauscht wird nur, wenn kein Prozess des Dienstes mehr läuft (ab 0.4.18 über /proc erkannt,
-#              auch ohne PID-Datei und aus eigenen Arbeitsordnern); laufen nach dem Anhalten nur noch Prozesse
+#              getauscht wird nur, wenn die letzte Prüfung unmittelbar vor dem Umbenennen keinen Prozess
+#              des Dienstes mehr findet (ab 0.4.18 über /proc, auch ohne PID-Datei und aus eigenen
+#              Arbeitsordnern; ein Start genau dazwischen bleibt möglich); laufen nach dem Anhalten nur noch Prozesse
 #              ohne Hauptprozess, wartet update bis zu 30 Sekunden und startet sonst den bisherigen Dienst
 #              wieder, bevor es abbricht; ohne Tabelle der Verknüpfungen im Zustand (vor 0.4.18) baut es neu
 #              auf; eine ältere Fassung über eine neuere nur mit --aelter-erlauben
