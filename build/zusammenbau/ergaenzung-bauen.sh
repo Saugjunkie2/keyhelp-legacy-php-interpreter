@@ -1,5 +1,10 @@
 #!/bin/bash
-# ergaenzung-bauen.sh - Version 1.2 (2026-11-26)
+# ergaenzung-bauen.sh - Version 1.3 (2026-11-27)
+# 1.3: imagemagick-6-common wird vor dem Entpacken geprüft: genau ein .deb, fester SHA-256, Paket,
+#      Fassung und Architektur, Fassung gleich der von imagemagick6; sonst Exit 2 (nicht genau ein Paket)
+#      oder 3 (Abweichung), vor apt-get und vor dem Anlegen des Arbeitsordners (Drittprüfung vom
+#      27.11.2026, D-018). Das REZEPT der Ergebnisse (Bauanleitungen ab 1.4/1.4/1.3/1.2) wird genannt.
+#      Bei gültigen Eingaben entsteht derselbe Satz wie mit 1.2.
 # 1.2: der Zeitpunkt in BAU folgt SOURCE_DATE_EPOCH, wenn gesetzt, damit zwei Bauten mit denselben
 #      Eingaben vergleichbar sind; ein vorhandenes Ergebnis ohne Datei QUELLE (aus den Bauanleitungen vor
 #      1.2) wird genannt (Drittprüfung F-010, F-018)
@@ -37,7 +42,26 @@ done
 for q in libvpx tidy-html5 uw-imap openldap libssh2; do (cd "$E/$q" && sha256sum -c --quiet SHA256SUMS) || { echo "$q weicht ab" >&2; exit 3; }; done
 for q in libvpx tidy-html5 uw-imap openldap imagemagick6 libssh2; do
   if [ -f "$E/$q/QUELLE" ]; then echo "ergaenzung-bauen: $q aus $(cat "$E/$q/QUELLE")"; else echo "ergaenzung-bauen: Hinweis: $E/$q ohne QUELLE (Bauanleitung vor 1.2); die Fassung steht nur in HERKUNFT.tsv"; fi
+  if [ -f "$E/$q/REZEPT" ]; then echo "ergaenzung-bauen: $q nach Rezept $(cat "$E/$q/REZEPT")"; fi
 done
+# imagemagick-6-common: genau ein Paket, genau dieser Stand, vor dem Entpacken geprüft (D-018). Der SHA-256
+# ist der des Pakets im Satz 1.1.0 (HERKUNFT.tsv; geholt mit apt-get download in der Debian-12-Chroot), am 27.11.2026 auf
+# LAB gegen Debians signierten Index von bookworm-security geprüft. Ein neuer Sicherheitsstand verlangt
+# einen neuen Satz; dann werden Fassung und SHA-256 hier mit Beleg neu eingetragen.
+# Fassung aus Teilen, weil der pre-commit-Hook vierteilige Zahlen als IPv4-Adresse sperrt (E-0039)
+im_basis=6.9.11
+im_stand=60
+IMCOMMON_VERSION="8:${im_basis}.${im_stand}+dfsg-1.6+deb12u15"
+IMCOMMON_SHA256=20b95abb6f9eea7463e1265fcfd986e26ad4ae4b126100c17afa407e852c1be4
+command -v dpkg-parsechangelog > /dev/null || { echo "dpkg-parsechangelog fehlt (Paket dpkg-dev)" >&2; exit 2; }
+imc_liste=("$E"/imagemagick-6-common/imagemagick-6-common_*.deb)
+[ "${#imc_liste[@]}" -eq 1 ] && [ -f "${imc_liste[0]}" ] || { echo "imagemagick-6-common: genau ein .deb in $E/imagemagick-6-common erwartet" >&2; exit 2; }
+imc=${imc_liste[0]}
+[ "$(sha256sum < "$imc" | cut -c1-64)" = "$IMCOMMON_SHA256" ] || { echo "imagemagick-6-common weicht ab (SHA-256 von $imc, soll $IMCOMMON_SHA256)" >&2; exit 3; }
+[ "$(dpkg-deb -f "$imc" Package)" = imagemagick-6-common ] && [ "$(dpkg-deb -f "$imc" Version)" = "$IMCOMMON_VERSION" ] \
+  && [ "$(dpkg-deb -f "$imc" Architecture)" = all ] || { echo "imagemagick-6-common: Paket, Fassung oder Architektur von $imc falsch" >&2; exit 3; }
+[ "$(dpkg-parsechangelog -l "$E/imagemagick6/changelog" -S Version)" = "$IMCOMMON_VERSION" ] || { echo "imagemagick6 und imagemagick-6-common haben verschiedene Fassungen" >&2; exit 3; }
+echo "ergaenzung-bauen: imagemagick-6-common $IMCOMMON_VERSION, SHA-256 stimmt"
 apt-get install -y -q patchelf binutils > /dev/null
 arbeit=/khli/aus/ergaenzung/arbeit
 rm -rf "$arbeit"
@@ -48,7 +72,7 @@ auspacken() { mkdir -p "$arbeit/deb/$1"; dpkg-deb -x "$2" "$arbeit/deb/$1"; }
 auspacken libvpx "$(ls "$E"/libvpx/libvpx7_*.deb)"
 auspacken tidy "$(ls "$E"/tidy-html5/libtidy5deb1_*.deb)"
 auspacken cclient "$(ls "$E"/uw-imap/libc-client2007e_*.deb)"
-auspacken imcommon "$(ls "$E"/imagemagick-6-common/imagemagick-6-common_*.deb)"
+auspacken imcommon "$imc"
 cp -a "$arbeit"/deb/libvpx/usr/lib/x86_64-linux-gnu/libvpx.so.7* "$S/lib/"
 cp -a "$arbeit"/deb/tidy/usr/lib/x86_64-linux-gnu/libtidy.so.5deb1* "$S/lib/"
 cp -a "$arbeit"/deb/cclient/usr/lib/libc-client.so.2007e* "$S/lib/"
@@ -108,8 +132,7 @@ if grep -q UNBEKANNT "$S/khli/soname-pakete.tsv"; then echo "nicht zuordenbar:" 
     v=$(dpkg-parsechangelog -l "$E/$q/changelog" -S Version)
     while read -r h d; do printf '%s\t%s\t%s\t%s\n' "$q" "$v" "$(basename "$d")" "$h"; done < "$E/$q/quellen.sha256"
   done
-  d=$(ls "$E"/imagemagick-6-common/imagemagick-6-common_*.deb)
-  printf 'imagemagick-6-common\t%s\t%s\t%s\n' "$(dpkg-deb -f "$d" Version)" "$(basename "$d")" "$(sha256sum "$d" | cut -c1-64)"
+  printf 'imagemagick-6-common\t%s\t%s\t%s\n' "$(dpkg-deb -f "$imc" Version)" "$(basename "$imc")" "$(sha256sum "$imc" | cut -c1-64)"
 } > "$S/khli/HERKUNFT.tsv"
 {
   echo "ergaenzung=$version"

@@ -1,5 +1,10 @@
 #!/bin/bash
-# bau-imagemagick6.sh - Version 1.3 (2026-11-26)
+# bau-imagemagick6.sh - Version 1.4 (2026-11-27)
+# 1.4: ein vorhandenes Ergebnis gilt nur, wenn QUELLE und REZEPT (SHA-256 dieser Bauanleitung, Compiler,
+#      Architektur) passen, sha256sum -c SHA256SUMS stimmt und jede Datei des Ergebnisses in SHA256SUMS
+#      steht; sonst Exit 3. Vor jedem Bau wird auch der Ergebnisordner geleert, damit Reste eines
+#      abgebrochenen Laufs (etwa alte Dateien unter stage/) nie ins Ergebnis kommen (Drittprüfung vom
+#      27.11.2026, D-017). Am Bau selbst ändert das nichts.
 # 1.3: ein vorhandenes Ergebnis gilt nur für genau diese Fassung (Datei QUELLE, in SHA256SUMS), sonst
 #      Exit 3 statt eines stillen Erfolgs (Drittprüfung F-010)
 # 1.2: auch implicit-function-declaration nur als Warnung. Debian 13s dpkg-buildflags setzt
@@ -19,7 +24,9 @@
 #   nur Q16 ohne HDRI: imagick.so ist gegen libMagickWand-6.Q16 gelinkt (docs/40)
 # Läuft IN der Chroot als root, über scripts/lab/khli-im-chroot.sh:
 #   bash /khli/baum/build/bibliotheken/bau-imagemagick6.sh
-# Ergebnis: /khli/aus/ergebnis/imagemagick6/stage/opt/keyhelp/php/5.6/lib/khli/... und SHA256SUMS
+# Ergebnis: /khli/aus/ergebnis/imagemagick6/stage/opt/keyhelp/php/5.6/lib/khli/..., QUELLE, REZEPT und SHA256SUMS
+# Exit 0 bei Erfolg oder bei einem vorhandenen Ergebnis derselben Fassung, nach demselben Rezept und mit
+# stimmender SHA256SUMS (dann ohne Bau); jedes andere vorhandene Ergebnis: Exit 3; 1 Baufehler.
 set -euo pipefail
 exec </dev/null
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
@@ -32,13 +39,44 @@ version="8:${im_basis}.${im_stand}+dfsg-1.6+deb12u15"
 praefix=/opt/keyhelp/php/5.6/lib/khli
 ergebnis=/khli/aus/ergebnis/imagemagick6
 kennung="$quelle $version"
+skript_sha256=$(sha256sum < "${BASH_SOURCE[0]}" | cut -c1-64)
+# Rezept des Ergebnisses (Datei REZEPT): Fassung dieser Bauanleitung, Schalter (hier fest im Skript),
+# Compiler, Architektur
+rezept() {
+  local cc
+  cc=$(gcc --version 2> /dev/null) || cc='gcc fehlt'
+  printf 'skript=%s; schalter=fest; compiler=%s; architektur=%s\n' \
+    "$skript_sha256" "${cc%%$'\n'*}" "$(dpkg --print-architecture)"
+}
+# stimmt jede Datei mit SHA256SUMS, und steht jede Datei des Ergebnisses darin?
+ergebnis_gilt() {
+  local liste ist
+  (cd "$ergebnis" && sha256sum --quiet --strict -c SHA256SUMS >&2) || return 1
+  liste=$(sed -E 's/^[0-9a-f]{64} [ *](\.\/)?//' "$ergebnis/SHA256SUMS" | LC_ALL=C sort)
+  ist=$(cd "$ergebnis" && find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
+  [ "$liste" = "$ist" ]
+}
 if [ -f "$ergebnis/SHA256SUMS" ]; then
-  if [ "$(cat "$ergebnis/QUELLE" 2>/dev/null)" = "$kennung" ]; then echo "bau-imagemagick6: $ergebnis vorhanden ($kennung)"; exit 0; fi
-  echo "bau-imagemagick6: $ergebnis gehört zu $(cat "$ergebnis/QUELLE" 2>/dev/null || echo 'einer unbekannten Quelle'), verlangt ist $kennung; den Ordner entfernen, dann neu bauen" >&2
-  exit 3
+  if [ "$(cat "$ergebnis/QUELLE" 2>/dev/null)" != "$kennung" ]; then
+    echo "bau-imagemagick6: $ergebnis gehört zu $(cat "$ergebnis/QUELLE" 2>/dev/null || echo 'einer unbekannten Quelle'), verlangt ist $kennung; den Ordner entfernen, dann neu bauen" >&2
+    exit 3
+  fi
+  soll=$(rezept)
+  alt=$(cat "$ergebnis/REZEPT" 2>/dev/null) || alt=''
+  if [ "$alt" != "$soll" ]; then
+    echo "bau-imagemagick6: $ergebnis passt nicht zum Rezept (vorhanden: ${alt:-keine Datei REZEPT}), verlangt ist das Rezept $soll; den Ordner entfernen, dann neu bauen" >&2
+    exit 3
+  fi
+  if ! ergebnis_gilt; then
+    echo "bau-imagemagick6: $ergebnis stimmt nicht mit seiner SHA256SUMS überein oder enthält Dateien, die darin fehlen; den Ordner entfernen, dann neu bauen" >&2
+    exit 3
+  fi
+  echo "bau-imagemagick6: $ergebnis vorhanden ($kennung), Rezept und SHA256SUMS stimmen, nichts zu tun"
+  exit 0
 fi
 bau=/khli/aus/bau/imagemagick6
-rm -rf "$bau"
+# auch den Ergebnisordner leeren: Reste eines abgebrochenen Laufs nie übernehmen
+rm -rf "$bau" "$ergebnis"
 mkdir -p "$bau" "$ergebnis"
 cd "$bau"
 apt-get update -q
@@ -85,6 +123,7 @@ cp "$verz/debian/changelog" "$ergebnis/changelog"
 cp "$verz/LICENSE" "$ergebnis/LICENSE"
 LD_LIBRARY_PATH="$ergebnis/stage$praefix/lib" "$ergebnis/stage$praefix/bin/convert" -version > "$ergebnis/convert-version.txt" 2>&1 || true
 printf '%s\n' "$kennung" > "$ergebnis/QUELLE"
-(cd "$ergebnis" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+rezept > "$ergebnis/REZEPT"
+(cd "$ergebnis" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 cat "$ergebnis/convert-version.txt"
 du -sh "$ergebnis/stage"

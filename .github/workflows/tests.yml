@@ -1,5 +1,8 @@
 # Öffentliche Tests (Drittprüfung vom 26.11.2026, F-021). Die Tests des Installers auf einem Server mit
 # KeyHelp laufen weiter auf einem Testserver von Retrowork (tests/ende-zu-ende.sh, docs/bau.md).
+# Seit 27.11.2026 (Drittprüfung D-031): Actions auf einen Commit gepinnt, Zeitgrenze je Job, Job syntax mit
+# bash -n und ShellCheck (Schwelle error) für alle versionierten Shell-Skripte. Den Installer selbst prüft
+# die CI damit nur auf Syntax; tests/werkzeuge-test.sh startet eine Attrappe.
 name: Tests
 
 on:
@@ -15,35 +18,71 @@ permissions:
   contents: read
 
 jobs:
+  syntax:
+    name: Syntax aller Shell-Skripte (bash -n, ShellCheck mit Schwelle error)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # bewusst das Tag, nicht ein Digest: geprüft wird gegen das aktuelle Debian 13 mit seinen Updates,
+    # also gegen dieselben Fassungen von bash und ShellCheck wie auf einem gepflegten Server
+    container: debian:trixie
+    steps:
+      - run: apt-get update -q && apt-get install -y -q --no-install-recommends ca-certificates git shellcheck
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: bash -n für alle versionierten Shell-Skripte
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git ls-files -z '*.sh' > "$RUNNER_TEMP/skripte"
+          anzahl=$(tr -cd '\0' < "$RUNNER_TEMP/skripte" | wc -c)
+          [ "$anzahl" -gt 0 ] || { echo "keine Shell-Skripte gefunden"; exit 1; }
+          fehler=0
+          while IFS= read -r -d '' f; do
+            bash -n "$f" || { echo "::error file=$f::bash -n scheitert"; fehler=1; }
+          done < "$RUNNER_TEMP/skripte"
+          echo "bash $BASH_VERSION, $anzahl Skripte geprüft"
+          exit "$fehler"
+      - name: ShellCheck mit Schwelle error
+        shell: bash
+        run: |
+          shellcheck --version
+          # alle Skripte sind Bash, auch die ohne Shebang (werkzeuge/gemeinsam.sh wird nur eingebunden)
+          git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error --shell=bash
+
   werkzeuge-ubuntu:
     name: install.sh und Werkzeuge (Teil A, ohne root)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: bash tests/werkzeuge-test.sh
 
   werkzeuge-debian13:
     name: install.sh und Werkzeuge als root unter Debian 13 (Teil A und B)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # bewusst das Tag, nicht ein Digest: die Tests sollen gegen das aktuelle Debian 13 laufen
     container: debian:trixie
     steps:
       - run: apt-get update -q && apt-get install -y -q --no-install-recommends openssl ca-certificates git
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: bash tests/werkzeuge-test.sh
 
   herkunft:
     name: Herkunft des Quellpakets uw-imap
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: bash werkzeuge/sury-echtheit-pruefen.sh
 
   veroeffentlichung:
     name: Veröffentlichtes Release und zweiter Kanal
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: bash tests/veroeffentlichung-pruefen.sh
