@@ -3,8 +3,10 @@
 # 1.3: imagemagick-6-common wird vor dem Entpacken geprüft: genau ein .deb, fester SHA-256, Paket,
 #      Fassung und Architektur, Fassung gleich der von imagemagick6; sonst Exit 2 (nicht genau ein Paket)
 #      oder 3 (Abweichung), vor apt-get und vor dem Anlegen des Arbeitsordners (Drittprüfung vom
-#      27.11.2026, D-018). Jedes der sechs gebauten Ergebnisse braucht QUELLE und REZEPT (Bauanleitungen
-#      ab 1.4/1.4/1.3/1.2), sonst Exit 3, wie in den Bauanleitungen selbst (Gegenprobe GP1-15).
+#      27.11.2026, D-018). Jedes der sechs gebauten Ergebnisse braucht die Dateien QUELLE und REZEPT
+#      (Bauanleitungen ab 1.4/1.4/1.3/1.2), sonst Exit 3; ob das REZEPT zum Bau passt, prüft die
+#      Bauanleitung selbst bei jedem Lauf. Die SHA256SUMS der Ergebnisse prüft sha256sum --strict
+#      (Gegenprobe GP1-15, Nachprüfung W-N02).
 #      Bei gültigen Eingaben entsteht derselbe Satz wie mit 1.2.
 # 1.2: der Zeitpunkt in BAU folgt SOURCE_DATE_EPOCH, wenn gesetzt, damit zwei Bauten mit denselben
 #      Eingaben vergleichbar sind; ein vorhandenes Ergebnis ohne Datei QUELLE (aus den Bauanleitungen vor
@@ -39,8 +41,8 @@ E=/khli/aus/ergebnis
 for q in libvpx tidy-html5 uw-imap openldap imagemagick6 imagemagick-6-common libssh2; do
   [ -d "$E/$q" ] || { echo "fehlt: $E/$q" >&2; exit 2; }
 done
-(cd "$E/imagemagick6" && sha256sum -c --quiet SHA256SUMS) || { echo "imagemagick6 weicht ab" >&2; exit 3; }
-for q in libvpx tidy-html5 uw-imap openldap libssh2; do (cd "$E/$q" && sha256sum -c --quiet SHA256SUMS) || { echo "$q weicht ab" >&2; exit 3; }; done
+(cd "$E/imagemagick6" && sha256sum -c --quiet --strict SHA256SUMS) || { echo "imagemagick6 weicht ab" >&2; exit 3; }
+for q in libvpx tidy-html5 uw-imap openldap libssh2; do (cd "$E/$q" && sha256sum -c --quiet --strict SHA256SUMS) || { echo "$q weicht ab" >&2; exit 3; }; done
 for q in libvpx tidy-html5 uw-imap openldap imagemagick6 libssh2; do
   [ -f "$E/$q/QUELLE" ] && [ -f "$E/$q/REZEPT" ] || { echo "$E/$q ohne QUELLE oder REZEPT (Bau mit einer Bauanleitung vor dem 27.11.2026 oder abgebrochen); den Ordner entfernen und neu bauen" >&2; exit 3; }
   echo "ergaenzung-bauen: $q aus $(cat "$E/$q/QUELLE"), nach Rezept $(cat "$E/$q/REZEPT")"

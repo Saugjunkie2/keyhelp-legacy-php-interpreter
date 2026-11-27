@@ -20,8 +20,9 @@
 #   khli-php56.sh status
 #   khli-php56.sh uninstall [--pakete-behalten] [--trotz-domains] [--trotz-fremdem-ordner]
 #
-#   install    prüft zuerst beide Archive; scheitert eine Prüfung, ändert er Interpreter, Pakete und Zustand
-#              nicht (angelegt sind dann nur Sperrdatei und Protokoll)
+#   install    prüft zuerst, ob Prozesse aus eigenen Arbeitsordnern (Resten) laufen (ab 0.4.18), dann beide
+#              Archive; läuft ein solcher Prozess oder scheitert eine Prüfung, ändert er Interpreter, Pakete
+#              und Zustand nicht (angelegt sind dann nur Sperrdatei und Protokoll)
 #   update     ersetzt den Interpreter an Ort und Stelle wie KeyHelps Wartungsjob php-update; Pools,
 #              Zeitzone, Panel-Einstellungen und Protokolle bleiben, nur KeyHelps automatisches Update für
 #              5.6 schaltet update aus (vorher gesichert, ab 0.4.15); die 5.6-Websites sind dabei einige
@@ -29,27 +30,33 @@
 #              oder ein Signal ab (auch HUP an die ganze Prozessgruppe, wie beim Abbruch einer SSH-Sitzung
 #              mit Terminal), kommt der bisherige Ordner zurück und der Dienst wird wieder gestartet; lässt
 #              sich der neue Dienst dabei nicht anhalten, benennt die Rücknahme ab 0.4.18 nichts um: der neue
-#              Ordner bleibt mit STATUS=fehlerhaft und TAUSCH=offen, der bisherige im Arbeitsordner; reißt
+#              Ordner bleibt mit STATUS=fehlerhaft und TAUSCH=offen, der bisherige im Arbeitsordner; laufen
+#              nach dem Anhalten nur noch Prozesse ohne Hauptprozess, wartet sie bis zu 30 Sekunden und
+#              startet den Dienst dann mit dem neuen Ordner wieder, damit die Websites laufen; reißt
 #              eine Sitzung ohne Terminal ab, kommt kein Signal: der Lauf geht zu Ende und schreibt weiter
 #              ins Protokoll; nach SIGKILL oder Stromausfall holt der nächste update den bisherigen Ordner
 #              zurück, wenn das Ziel fehlt, sonst bleibt er mit Warnung liegen, bis uninstall ihn entfernt;
 #              ab 0.4.18 baut dieser update danach in jedem Fall neu auf (TAUSCH=offen im Zustand), und
-#              liegen mehrere Reste mit bisherigem Ordner vor, bricht er ab, ohne einen zurückzulegen;
+#              liegen mehrere Reste mit bisherigem Ordner vor, bricht er ab, ohne einen zurückzulegen, ebenso,
+#              wenn ein Prozess aus dem Rest läuft;
 #              getauscht wird nur, wenn die letzte Prüfung unmittelbar vor dem Umbenennen keinen Prozess
 #              des Dienstes mehr findet (ab 0.4.18 über /proc, auch ohne PID-Datei und aus eigenen
-#              Arbeitsordnern; ein Start genau dazwischen bleibt möglich); laufen nach dem Anhalten nur noch Prozesse
-#              ohne Hauptprozess, wartet update bis zu 30 Sekunden und startet sonst den bisherigen Dienst
-#              wieder, bevor es abbricht; ohne Tabelle der Verknüpfungen im Zustand (vor 0.4.18) baut es neu
-#              auf; eine ältere Fassung über eine neuere nur mit --aelter-erlauben
-#   check      Dateien, Verknüpfungen, Bibliotheken, Module, FPM-Konfiguration und Dienst; mit --cron nur
-#              Befunde (tägliche Prüfung über /etc/cron.d/khli-php56, cron schickt die Ausgabe an root); mit
-#              --module-merken (unter der Sperre) gelten Module, die gegenüber dem letzten Aufbau jetzt
-#              fehlen, als gewollt abgeschaltet
+#              Arbeitsordnern; ein Start genau dazwischen bleibt möglich); laufen Prozesse aus eigenen
+#              Arbeitsordnern (Resten), bricht der volle Zweig ab, bevor er den Dienst anhält; laufen nach dem
+#              Anhalten nur noch Prozesse ohne Hauptprozess, wartet update bis zu 30 Sekunden und startet sonst
+#              den bisherigen Dienst wieder, bevor es abbricht; ohne Tabelle der Verknüpfungen im Zustand (vor
+#              0.4.18) baut es neu auf; eine ältere Fassung über eine neuere nur mit --aelter-erlauben
+#   check      Dateien, Verknüpfungen, Bibliotheken, Module, FPM-Konfiguration und Dienst, ab 0.4.18 auch
+#              Prozesse aus eigenen Arbeitsordnern; mit --cron nur Befunde (tägliche Prüfung über
+#              /etc/cron.d/khli-php56, cron schickt die Ausgabe an root); mit --module-merken (unter der
+#              Sperre) gelten Module, die gegenüber dem letzten Aufbau jetzt fehlen, als gewollt abgeschaltet
 #   uninstall  nur, wenn die geprüften Nutzungen fehlen (KeyHelps Domains, geplante Aufgaben und
-#              Standard-Interpreter, Pools, Crontabs, systemd-Units auch hinter Verknüpfungen; unmittelbar vor
-#              dem Eingriff ein zweites Mal); andere Aufrufe von PHP 5.6, etwa aus eigenen Skripten, erkennt er
-#              nicht; sichert vorher etc/, config.ini und Protokolle; hält den Dienst an und entfernt nichts,
-#              solange Prozesse aus dem Ordner oder einem eigenen Arbeitsordner laufen (dann startet er den
+#              Standard-Interpreter, Pools, Crontabs, systemd-Units, dort reguläre Dateien und Verknüpfungen
+#              auf reguläre Dateien; unmittelbar vor dem Eingriff ein zweites Mal); andere Aufrufe von PHP 5.6,
+#              etwa aus eigenen Skripten, erkennt er nicht; laufen Prozesse aus eigenen Arbeitsordnern, bricht er
+#              vor jeder Änderung ab, auch vor dem Zurücklegen eines bisherigen Ordners aus einem Rest (es
+#              bleibt nur das Protokoll); sichert vorher etc/, config.ini und Protokolle; hält den
+#              Dienst an und entfernt nichts, solange Prozesse aus dem Ordner laufen (dann startet er den
 #              Dienst wieder, wenn er lief); bleiben Pakete stehen, bleiben Zustand und Prüfwerkzeug, und ein
 #              erneuter uninstall prüft alles neu und entfernt, was dann geht
 #   --ohne-keyhelp (install, update) nur für Tests in einer Chroot ohne KeyHelp
@@ -95,7 +102,19 @@
 #        bleibt (GP1-03); der Rückbau ist zusätzlich an die Entstehungszeit des Ordners gebunden (GP1-04,
 #        GP2-04); mv -fT beim Ersetzen von Dateien (GP1-09); die Nutzungssuche in den Wurzeln von systemd folgt
 #        Verknüpfungen (GP1-10); ohne verknuepfungen.tsv nimmt update den vollen Zweig (GP1-11, GP2-06); ein
-#        Fehler von dpkg -S lässt die Pakete stehen (GP1-12); Testschalter KHLI_TEST_STOPP=ruecknahme-fest
+#        Fehler von dpkg -S lässt die Pakete stehen (GP1-12); Testschalter KHLI_TEST_STOPP=ruecknahme-fest.
+#        Nach den Nachprüfungen: Prozesse aus Resten prüfen update und uninstall, bevor sie den Dienst
+#        anhalten, und brechen dann ab, ohne ihn anzuhalten; check meldet sie als Befund (GP1-N03, GP2-N01);
+#        bleiben in der Rücknahme nach stop oder nach dem Beenden des Hauptprozesses nur andere Prozesse,
+#        wartet sie wie update bis zu 30 Sekunden, benennt sonst nichts um und startet den Dienst mit dem
+#        neuen Ordner wieder, die Meldung nennt den Stand (GP1-N02, GP2-N02); die Nutzungssuche unter
+#        systemd liest nur reguläre Dateien und Verknüpfungen auf reguläre Dateien, folgt keiner Verknüpfung
+#        auf einen Ordner und liest keine FIFOs, Geräte oder Sockets (GP1-N01, W-N01); Testschalter
+#        KHLI_TEST_RUECKNAHME_VOR_STOPP. Nach der Entscheidung zu den Abweichungen 8 und 9 der Nachbesserung:
+#        install und uninstall prüfen Prozesse aus Resten vor jeder Änderung (install vor Arbeitsordner,
+#        Paketen, Bau und Zustand, uninstall vor dem Zurücklegen eines bisherigen Ordners aus einem Rest und
+#        vor der Sicherung) und brechen dann ab; ein bisheriger Ordner in einem Rest, aus dem ein Prozess
+#        läuft, wird nie zurückgelegt, auch update bricht dann ab
 # 0.4.17: Befunde der unabhängigen Gegenprüfung vom 26.11.2026 (docs/reviews/2026-11-26_gegenpruefung-
 #        drittpruefung.md): die Modulliste entsteht nur noch bei einem Aufbau aus dem Originalarchiv
 #        (install, voller Zweig von update), check --module-merken hält nur Module als gewollt
@@ -447,7 +466,9 @@ fpm_beenden() {
   # er nach zehn Sekunden noch läuft; ab 0.4.18 auch, wenn dann noch ein anderer Prozess aus
   # $ZIEL/sbin/$DIENST läuft, etwa ein verwaister Arbeitsprozess (D-002). Beendet wird weiter nur der
   # Hauptprozess aus der PID-Datei; gezählt werden nur Prozesse aus $ZIEL (fpm_pids ziel). Läuft danach noch einer,
-  # benennt die Rücknahme ab 0.4.18 nichts um (GP1-03)
+  # benennt die Rücknahme ab 0.4.18 nichts um (GP1-03). Nach den Nachprüfungen wie dienst_anhalten: ist der
+  # Hauptprozess nach zehn Sekunden beendet, laufen aber noch andere Prozesse, wartet es bis 30 Sekunden und gibt dann
+  # 2 zurück; Rückgabe 1 bleibt für einen Hauptprozess, der noch läuft (GP1-N02, GP2-N02)
   local pid
   if fpm_laeuft; then
     pid=$(cat "$PIDDATEI" 2>/dev/null) || return 1
@@ -458,9 +479,12 @@ fpm_beenden() {
       kill -TERM "$pid" 2>/dev/null || true
     fi
   fi
-  local ende=$((SECONDS + 10))
+  local ende=$((SECONDS + 10)) lang=$((SECONDS + 30))
   while fpm_laeuft || [ -n "$(fpm_pids ziel)" ]; do
-    [ "$SECONDS" -lt "$ende" ] || return 1
+    if [ "$SECONDS" -ge "$ende" ]; then
+      if fpm_hauptprozess; then return 1; fi
+      [ "$SECONDS" -lt "$lang" ] || return 2
+    fi
     sleep 1 || true
   done
   return 0
@@ -521,7 +545,8 @@ test_schritt() {
   # einem anderen Lauf nachzustellen (0.4.18): KHLI_TEST_VOR_APT unmittelbar vor dem echten apt-Lauf (D-006),
   # KHLI_TEST_NACH_ANHALTEN in update nach dem Anhalten des Dienstes (D-002), KHLI_TEST_NACH_SICHERUNG in
   # uninstall vor der zweiten Prüfung der Nutzung (D-009), KHLI_TEST_VOR_UNINSTALL_SH in uninstall unmittelbar
-  # vor KeyHelps uninstall.sh (D-001)
+  # vor KeyHelps uninstall.sh (D-001), nach den Nachprüfungen KHLI_TEST_RUECKNAHME_VOR_STOPP in der Rücknahme
+  # unmittelbar vor dem Anhalten des neuen Dienstes (GP1-N02, GP2-N02)
   local befehl=${!1:-}
   [ -n "$befehl" ] || return 0
   { [ "$OHNE_KEYHELP" = 1 ] || [ "$(zustand_wert OHNE_KEYHELP)" = 1 ]; } && ! keyhelp_da || return 0
@@ -585,7 +610,7 @@ zuruecknehmen_ablauf() {
     TAUSCH_PHASE=""
     return 0
   fi
-  local unvollstaendig="" f
+  local unvollstaendig="" f anh=0
   if [ -n "$ARBEIT2" ] && [ -d "$ARBEIT2/alt" ]; then
     if [ -e "$ZIEL" ]; then
       # ab 0.4.17: wirkt service stop nicht, wird der Hauptprozess aus der PID-Datei beendet, solange er
@@ -593,8 +618,15 @@ zuruecknehmen_ablauf() {
       # den Gegenproben (GP1-03, E-0091): läuft danach noch ein Prozess aus dem neuen Ordner, wird nichts
       # umbenannt, denn ein beiseitegelegter Ordner machte den laufenden Dienst für jede spätere Prüfung
       # unsichtbar (bis dahin benannte die Rücknahme trotzdem um). Gezählt werden hier nur Prozesse aus $ZIEL:
-      # einer aus dem bisherigen Ordner in $ARBEIT2/alt läuft nach dem Zurücklegen wieder aus $ZIEL
-      if ! dienst_anhalten ziel && ! fpm_beenden; then
+      # einer aus dem bisherigen Ordner in $ARBEIT2/alt läuft nach dem Zurücklegen wieder aus $ZIEL. Nach den
+      # Nachprüfungen (GP1-N02, GP2-N02): dienst_anhalten und fpm_beenden warten wie in update bis zu 30
+      # Sekunden auf Prozesse, die den Hauptprozess überleben (Rückgabe 2); enden sie, geht die Rücknahme weiter,
+      # sonst startet ruecknahme_angehalten den Dienst mit dem neuen Ordner wieder. fpm_beenden nur, solange ein
+      # Hauptprozess läuft (Rückgabe 1)
+      test_schritt KHLI_TEST_RUECKNAHME_VOR_STOPP
+      dienst_anhalten ziel || anh=$?
+      if [ "$anh" = 1 ]; then anh=0; fpm_beenden || anh=$?; fi
+      if [ "$anh" != 0 ]; then
         ruecknahme_angehalten
         return 1
       fi
@@ -670,17 +702,29 @@ ruecknahme_gescheitert() {
 }
 
 ruecknahme_angehalten() {
-  # ab 0.4.18 nach den Gegenproben (GP1-03, E-0091): der neue Dienst lässt sich in der Rücknahme weder anhalten noch
-  # beenden; deshalb wird nichts umbenannt. Der neue Ordner bleibt unter $ZIEL, der bisherige in $ARBEIT2/alt, der
-  # Arbeitsordner bleibt stehen; der Zustand sagt fehlerhaft und behält TAUSCH=offen, so dass der nächste update neu
-  # aufbaut. Dienst, Prüfwerkzeug und Zustandsdateien bleiben, wie sie sind: sie gehören zum neuen Ordner
-  local pids z="Zustand fehlerhaft, TAUSCH=offen"
+  # ab 0.4.18 nach den Gegenproben (GP1-03, E-0091): der neue Dienst lässt sich in der Rücknahme nicht anhalten; deshalb
+  # wird nichts umbenannt. Der neue Ordner bleibt unter $ZIEL, der bisherige in $ARBEIT2/alt, der Arbeitsordner bleibt
+  # stehen; der Zustand sagt fehlerhaft und behält TAUSCH=offen, so dass der nächste update neu aufbaut. Prüfwerkzeug
+  # und Zustandsdateien bleiben, wie sie sind: sie gehören zum neuen Ordner. Nach den Nachprüfungen (GP1-N02,
+  # GP2-N02): läuft der Hauptprozess noch, läuft der neue Dienst weiter; ist er beendet und laufen nur noch andere
+  # Prozesse aus dem neuen Ordner, startet die Rücknahme den Dienst mit dem neuen Ordner wieder, wenn er lief oder
+  # Pools da sind, damit die Websites laufen. Bis dahin blieb er dann aus, und die Meldung sagte, er laufe noch
+  local pids z="Zustand fehlerhaft, TAUSCH=offen" stand
   pids=$(fpm_pids ziel)
   TAUSCH_PHASE=""
   ARBEIT2_BEHALTEN=1
   zustand_setzen STATUS=fehlerhaft TAUSCH=offen || z="STATUS=fehlerhaft nicht geschrieben, der Zustand zeigt den Stand nicht richtig"
-  meldung "Warnung: der neue Dienst $DIENST läuft nach dem Anhalten und Beenden noch${pids:+ (PID $pids)}; nichts umbenannt: der neue Ordner bleibt unter $ZIEL, der bisherige liegt in $ARBEIT2/alt; $z"
-  meldung "Anleitung: die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden; danach baut 'update' neu auf, der Rest mit dem bisherigen Ordner bleibt bis 'uninstall'. Oder den bisherigen Ordner von Hand zurücklegen: 'systemctl stop $DIENST', 'mv -T $ZIEL $ARBEIT2/neu-fehlerhaft', 'mv -T $ARBEIT2/alt $ZIEL', 'systemctl restart $DIENST', dann 'update' (baut wegen TAUSCH=offen neu auf)"
+  if fpm_hauptprozess; then
+    stand="der neue Dienst läuft weiter (PID ${pids:-?})"
+  elif [ "$LIEF" != 1 ] && ! pools_da; then
+    stand="der Hauptprozess des neuen Dienstes ist beendet, weitere Prozesse aus dem neuen Ordner laufen noch (PID ${pids:-?}); der Dienst lief vorher nicht und bleibt aus"
+  elif dienst_neu_starten; then
+    stand="der Hauptprozess des neuen Dienstes war beendet, weitere Prozesse aus dem neuen Ordner liefen nach 30 Sekunden noch (PID ${pids:-?}); der Dienst ist mit dem neuen Ordner wieder gestartet"
+  else
+    stand="der Hauptprozess des neuen Dienstes ist beendet, weitere Prozesse aus dem neuen Ordner laufen noch (PID ${pids:-?}), und der Dienst ließ sich nicht wieder starten (Abhilfe: die Prozesse beenden, dann systemctl restart $DIENST)"
+  fi
+  meldung "Warnung: in der Rücknahme ließ sich der neue Dienst $DIENST nicht anhalten; nichts umbenannt: der neue Ordner bleibt unter $ZIEL, der bisherige liegt in $ARBEIT2/alt; $z; $stand"
+  meldung "Anleitung: die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden; danach baut 'update' neu auf, der Rest mit dem bisherigen Ordner bleibt bis 'uninstall'. Oder den bisherigen Ordner von Hand zurücklegen, wenn die Prozesse beendet sind: 'systemctl stop $DIENST', 'mv -T $ZIEL $ARBEIT2/neu-fehlerhaft', 'mv -T $ARBEIT2/alt $ZIEL', 'systemctl restart $DIENST', dann 'update' (baut wegen TAUSCH=offen neu auf)"
 }
 
 zustandsdateien_merken() {
@@ -1073,6 +1117,22 @@ rest_frei() {
   return 1
 }
 
+reste_mit_prozessen() {
+  # die eigenen Arbeitsordner unter /opt/keyhelp/php, aus denen Prozesse laufen (ein Programm unter einem sbin/
+  # darin, fpm_pids), je "<Ordner> (PID ...)", durch "; " getrennt; leer, wenn keiner. Ab 0.4.18 nach den
+  # Nachprüfungen prüfen update und uninstall das, bevor sie den Dienst anhalten, und check meldet es als Befund: einen
+  # solchen Prozess erfasst KeyHelps stop nicht, und bis dahin kostete er jeden Versuch eines update einen Ausfall
+  # (GP1-N03, GP2-N01). Nach der Entscheidung zu den Abweichungen 8 und 9 prüfen install und uninstall es schon vor
+  # jeder Änderung
+  local d p aus=""
+  for d in /opt/keyhelp/php/.khli-arbeit.*; do
+    [ -d "$d" ] || continue
+    p=$(fpm_pids "$d")
+    [ -z "$p" ] || aus="$aus${aus:+; }$d (PID $p)"
+  done
+  printf '%s' "$aus"
+}
+
 alte_arbeitsordner_entfernen() {
   # Reste abgebrochener Läufe; dieser Lauf hält die Sperre, also arbeitet kein anderer darin. Ab 0.4.18 nach den
   # Gegenproben wird ein Rest nur entfernt, wenn kein Prozess daraus läuft (rest_frei, GP1-02).
@@ -1082,7 +1142,7 @@ alte_arbeitsordner_entfernen() {
   #     (0.4.10, I-40); ohne_zustand (install): ohne Zustand gehört ein Rest zu
   #     keiner Installation mehr und wird entfernt, nie zurückgelegt; alles (uninstall nach dem
   #     Entfernen des Ziels): auch bisherige Ordner werden entfernt (I-30)
-  local modus=${1:-zurueckholen} d kand=()
+  local modus=${1:-zurueckholen} d p kand=()
   # ab 0.4.18: fehlt das Ziel und enthalten mehrere Reste einen bisherigen Ordner, lässt sich nicht entscheiden,
   # welcher der richtige ist (die Glob-Reihenfolge nähme den ersten, nicht den jüngsten); dann wird nichts
   # zurückgelegt und nichts entfernt (D-008)
@@ -1092,6 +1152,13 @@ alte_arbeitsordner_entfernen() {
     done
     if [ "${#kand[@]}" -gt 1 ]; then
       fehler "$ZIEL fehlt, und ${#kand[@]} Reste abgebrochener Updates enthalten einen bisherigen Ordner (${kand[*]}); nichts zurückgelegt und nichts entfernt. Den richtigen von Hand zurücklegen ('mv -T <Rest>/alt $ZIEL'), dann erneut" 1
+    fi
+    # nach der Entscheidung zu den Abweichungen 8 und 9 (E-0092): ein bisheriger Ordner in einem Rest, aus dem ein
+    # Prozess läuft, wird nie umbenannt; der Lauf bricht hier ab, bevor er etwas zurücklegt oder entfernt. Geprüft wird
+    # der ganze Rest (fpm_pids wie in reste_mit_prozessen). uninstall prüft alle Reste schon vorher, update erst hier
+    if [ "${#kand[@]}" = 1 ]; then
+      p=$(fpm_pids "${kand[0]}")
+      [ -z "$p" ] || fehler "$ZIEL fehlt, und aus dem Rest ${kand[0]} mit bisherigem Ordner laufen Prozesse (PID $p); nichts zurückgelegt und nichts entfernt. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut" 1
     fi
   fi
   for d in /opt/keyhelp/php/.khli-arbeit.?????? /var/tmp/khli-php56.??????; do
@@ -1104,7 +1171,7 @@ alte_arbeitsordner_entfernen() {
     fi
     if [ "$modus" = vor_rueckbau ]; then
       # seit dem Umbenennen zu alt.weg (0.4.7) ist ein Ordner alt nie halb gelöscht; zurück kommt höchstens
-      # einer, weil danach das Ziel da ist
+      # einer, weil danach das Ziel da ist, und nie einer, aus dessen Rest ein Prozess läuft (Prüfung oben)
       if [ -d "$d/alt/keyhelp-setup" ] && [ ! -e "$ZIEL" ]; then
         meldung "Rest eines abgebrochenen Updates: $d/alt kommt für den Rückbau zurück nach $ZIEL, damit die Sicherung ihn erfasst"
         ohne_signale mv -T "$d/alt" "$ZIEL"
@@ -1123,6 +1190,7 @@ alte_arbeitsordner_entfernen() {
     fi
     if [ -d "$d/alt/keyhelp-setup" ] && [ "$modus" = zurueckholen ]; then
       if [ ! -e "$ZIEL" ]; then
+        # läuft ein Prozess aus dem Rest, kommt der Lauf nicht hierher (Prüfung oben)
         meldung "Rest eines abgebrochenen Updates: $d/alt kommt zurück nach $ZIEL"
         ohne_signale mv -T "$d/alt" "$ZIEL"
         # wie im Modus vor_rueckbau: eine spätere Ablehnung sagt das Zurücklegen (0.4.13, I-49)
@@ -1461,6 +1529,15 @@ install_befehl() {
   fi
   protokoll_start install
   [ ! -e "$ZIEL" ] || fehler "$ZIEL existiert und stammt nicht von khli-php56; nichts verändert" 5
+  # 0. ab 0.4.18 nach der Entscheidung zu den Abweichungen 8 und 9 (E-0092): laufen Prozesse aus Resten
+  #    abgebrochener Läufe, bricht install vor jeder Änderung ab, also vor Arbeitsordner, Paketen, Bau, Zustand und
+  #    dem Entfernen von Resten. Bis dahin lief install durch, und check meldete den Prozess erst am Ende: Exit 1,
+  #    STATUS=fehlerhaft (GP1-N03)
+  local reste_pids
+  reste_pids=$(reste_mit_prozessen)
+  if [ -n "$reste_pids" ]; then
+    fehler "aus Resten abgebrochener Läufe laufen Prozesse: $reste_pids; nichts installiert, nichts geändert. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut 'install' (Protokoll $PROTOKOLL)" 1
+  fi
   # 1. Eingaben prüfen, bevor irgendetwas verändert wird; ab 0.4.18 auch, bevor Reste abgebrochener Läufe
   #    entfernt werden: scheitert die Prüfung, bleiben sie stehen (D-035)
   arbeitsordner_anlegen
@@ -1584,6 +1661,15 @@ update_befehl() {
     # laden, die ein späteres update nicht übernimmt (G-01); fehlt eine passende, sagt check das (D-030)
     meldung "Interpreter unverändert (Originalpaket und Ergänzungssatz wie installiert, check in Ordnung); Werkzeug und Zustand erneuert; --neu-aufbauen baut ihn trotzdem neu auf"
     return 0
+  fi
+  # ab 0.4.18 nach den Nachprüfungen (GP1-N03, GP2-N01): laufen Prozesse aus Resten abgebrochener Läufe, bricht der
+  # volle Zweig hier ab, bevor er etwas aufbaut und bevor er den Dienst anhält; KeyHelps stop erfasst solche Prozesse
+  # nicht, und bis dahin hielt update den Dienst an, wartete 30 Sekunden und startete ihn wieder. Ein Prozess, der erst
+  # danach startet, hält das Anhalten wie bisher auf (dienst_anhalten zählt die Arbeitsordner mit)
+  local reste_pids
+  reste_pids=$(reste_mit_prozessen)
+  if [ -n "$reste_pids" ]; then
+    fehler "aus Resten abgebrochener Läufe laufen Prozesse: $reste_pids; nichts angehalten, nichts getauscht. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut (Protokoll $PROTOKOLL)" 1
   fi
   arbeitsordner2_anlegen
   cp "$ZUSTAND/zustand.env" "$ARBEIT2/zustand-alt.env"
@@ -1904,6 +1990,14 @@ check_befehl() {
       meldung "check: Dienst $DIENST läuft nicht, obwohl KeyHelp Pools angelegt hat; Abhilfe: systemctl restart $DIENST"; befunde=$((befunde + 1))
     fi
   fi
+  # ab 0.4.18 nach den Nachprüfungen: Prozesse aus Resten abgebrochener Läufe sind ein Befund, auch für die tägliche
+  # Prüfung; update und uninstall brechen dann ab, bevor sie den Dienst anhalten (GP1-N03, GP2-N01), install und
+  # uninstall nach der Entscheidung zu den Abweichungen 8 und 9 schon vor jeder Änderung
+  local reste_pids
+  reste_pids=$(reste_mit_prozessen)
+  if [ -n "$reste_pids" ]; then
+    meldung "check: aus Resten abgebrochener Läufe laufen Prozesse: $reste_pids; install, update und uninstall brechen ab, ohne den Dienst anzuhalten; die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden"; befunde=$((befunde + 1))
+  fi
   if [ "$befunde" -eq 0 ]; then meldung "check: in Ordnung"; return 0; fi
   meldung "check: $befunde Befunde"
   [ "$modus" = still ] && return 1
@@ -1923,41 +2017,43 @@ status_befehl() {
 sql() { mysql -N -B -e "$1" 2>&1; }
 
 nutzung_dateien() {
-  # $1 Art (für die Meldung), $2 Hinweis, $3 -r oder -R, Rest: Wurzeln; legt die Dateien unter den Wurzeln, die
+  # $1 Art (für die Meldung), $2 Hinweis, $3 -r oder dateien, Rest: Wurzeln; legt die Dateien unter den Wurzeln, die
   # PHP 5.6 aufrufen, zeilenweise in NUTZUNG_TREFFER ab. Ab 0.4.18 Wurzel für Wurzel: eine fehlende gilt als leer, ein
   # Lesefehler unter einer vorhandenen bricht mit Exit 5 ab; bis 0.4.17 galt er als keine Nutzung (D-009). Mit -r
-  # (Crontabs) folgt grep Verknüpfungen in den Ordnern wie bisher nicht; mit -R (Wurzeln von systemd, ab 0.4.18 nach
-  # den Gegenproben, GP1-10) folgt es ihnen, so dass auch eine mit systemctl link eingebundene Unit zählt. Ein
-  # Lesefehler hinter einer Verknüpfung bricht ebenso ab; nur eine verwaiste Verknüpfung (ihr Ziel fehlt, systemd
-  # lädt aus ihr nichts) ist kein Fehler (nur_verwaiste_verknuepfungen). Geräte und FIFOs überspringt grep
-  local art=$1 hinweis=$2 rek=$3 w rc t grund
+  # (Crontabs) sucht grep -r wie bisher und folgt Verknüpfungen in den Ordnern nicht. Mit dateien (Wurzeln von
+  # systemd) liest die Suche nach den Nachprüfungen nur reguläre Dateien und Verknüpfungen auf reguläre Dateien, die
+  # find -H findet: eine mit systemctl link eingebundene Unit zählt (GP1-10), aber die Suche folgt keiner Verknüpfung
+  # auf einen Ordner und liest nie FIFOs, Geräte oder Sockets (GP1-N01, W-N01; grep -R hing an einer Verknüpfung auf
+  # eine FIFO oder /dev/zero, und eine Schleife ergab nur unter Umständen Exit 5). Verwaiste Verknüpfungen und
+  # Verknüpfungen im Kreis sind keine regulären Dateien und zählen nicht; Schleifen über Ordner gibt es so nur noch über
+  # eingehängte Ordner, find meldet sie als Fehler. Jeder Fehler von find oder grep ergibt Exit 5; grep -D skip
+  # überspringt eine Datei, die zwischen find und grep zu einer FIFO oder einem Gerät wurde
+  local art=$1 hinweis=$2 weise=$3 w rc t grund
+  local -a dateien=()
   shift 3
   NUTZUNG_TREFFER=""
   for w in "$@"; do
     [ -e "$w" ] || continue
-    rc=0
-    t=$(grep "${rek}lF" -e "keyhelp-php$PHP_KURZ" -e "/opt/keyhelp/php/$PHP_VER/" -- "$w" 2> "$ZUSTAND/.nutzung-fehler") || rc=$?
-    if [ "$rc" -gt 1 ] && [ "$rek" = -R ] && nur_verwaiste_verknuepfungen "$w" "$ZUSTAND/.nutzung-fehler"; then rc=0; fi
+    rc=0; t=""
+    if [ "$weise" = -r ]; then
+      t=$(grep -rlF -e "keyhelp-php$PHP_KURZ" -e "/opt/keyhelp/php/$PHP_VER/" -- "$w" 2> "$ZUSTAND/.nutzung-fehler") || rc=$?
+    else
+      find -H "$w" \( -type f -o \( -type l -xtype f \) \) -print0 > "$ZUSTAND/.nutzung-liste" 2> "$ZUSTAND/.nutzung-fehler" || rc=2
+      if [ "$rc" = 0 ]; then
+        mapfile -d '' -t dateien < "$ZUSTAND/.nutzung-liste"
+        if [ "${#dateien[@]}" -gt 0 ]; then
+          t=$(grep -D skip -lF -e "keyhelp-php$PHP_KURZ" -e "/opt/keyhelp/php/$PHP_VER/" -- "${dateien[@]}" 2> "$ZUSTAND/.nutzung-fehler") || rc=$?
+        fi
+      fi
+    fi
     if [ "$rc" -gt 1 ]; then
       grund=$(head -c 200 "$ZUSTAND/.nutzung-fehler" 2>/dev/null | tr '\n' ' ' || true)
-      rm -f "$ZUSTAND/.nutzung-fehler"
-      fehler "Suche in den $art unter $w gescheitert (${grund:-grep endete mit $rc}); ob dort PHP $PHP_VER genutzt wird, lässt sich nicht prüfen. $hinweis" 5
+      rm -f "$ZUSTAND/.nutzung-fehler" "$ZUSTAND/.nutzung-liste"
+      fehler "Suche in den $art unter $w gescheitert (${grund:-Suche endete mit $rc}); ob dort PHP $PHP_VER genutzt wird, lässt sich nicht prüfen. $hinweis" 5
     fi
     [ -z "$t" ] || NUTZUNG_TREFFER="$NUTZUNG_TREFFER$t"$'\n'
   done
-  rm -f "$ZUSTAND/.nutzung-fehler"
-}
-
-nur_verwaiste_verknuepfungen() {
-  # 0, wenn jede Fehlerzeile von grep -R in der Datei $2 eine verwaiste Verknüpfung unter $1 betrifft, also genau
-  # "grep: <Pfad>: No such file or directory" für eine Verknüpfung, deren Ziel fehlt (find -L ... -type l geht
-  # denselben Weg wie grep -R, auch durch verknüpfte Ordner); jede andere Zeile, etwa ein Lesefehler oder eine
-  # Schleife, und ein Fehler von find geben 1 (0.4.18 nach den Gegenproben, GP1-10). Verwaiste Verknüpfungen bleiben
-  # in /etc/systemd/system etwa nach dem Entfernen eines Pakets ohne purge
-  local soll
-  soll=$(find -L "$1" -type l -printf 'grep: %p: No such file or directory\n' 2>/dev/null) || return 1
-  [ -n "$soll" ] && [ -s "$2" ] || return 1
-  [ -z "$(LC_ALL=C sort -u "$2" | LC_ALL=C comm -23 - <(LC_ALL=C sort -u <<< "$soll"))" ]
+  rm -f "$ZUSTAND/.nutzung-fehler" "$ZUSTAND/.nutzung-liste"
 }
 
 nutzung_pruefen() {
@@ -1985,8 +2081,9 @@ nutzung_pruefen() {
   c=$(grep -vxF "$CRON" <<< "$NUTZUNG_TREFFER" | grep -c . || true)
   [ "${c:-0}" = 0 ] || fehler "$c Crontab-Datei(en) rufen PHP $PHP_VER auf (keyhelp-php$PHP_KURZ). $hinweis" 5
   # ab 0.4.16 auch systemd-Units des Verwalters (Dienste, Timer); KeyHelps eigener FPM-Dienst zählt nicht (F-016);
-  # ab 0.4.18 nach den Gegenproben auch hinter Verknüpfungen (GP1-10)
-  nutzung_dateien systemd-Units "$hinweis" -R /etc/systemd/system /usr/local/lib/systemd/system
+  # ab 0.4.18 nach den Gegenproben auch hinter Verknüpfungen (GP1-10), nach den Nachprüfungen nur reguläre Dateien und
+  # Verknüpfungen auf reguläre Dateien (GP1-N01, W-N01)
+  nutzung_dateien systemd-Units "$hinweis" dateien /etc/systemd/system /usr/local/lib/systemd/system
   c=$(grep -vE "/$DIENST(\.service)?(\.d/[^/]*)?$" <<< "$NUTZUNG_TREFFER" | grep -c . || true)
   [ "${c:-0}" = 0 ] || fehler "$c systemd-Unit-Datei(en) rufen PHP $PHP_VER auf. $hinweis" 5
   if [ "${1:-}" = erneut ]; then meldung "Nutzung unmittelbar vor dem Eingriff erneut geprüft: keine gefunden"; fi
@@ -2313,6 +2410,14 @@ uninstall_befehl() {
   if [ "$(zustand_wert RUECKBAU)" = pakete_offen ]; then
     meldung "Hinweis: ein früherer uninstall ist bis auf Pakete abgeschlossen (RUECKBAU=pakete_offen); er wird fortgesetzt, alle Prüfungen laufen neu"
   fi
+  # ab 0.4.18 nach der Entscheidung zu den Abweichungen 8 und 9 (E-0092): laufen Prozesse aus Resten abgebrochener
+  # Läufe, bricht uninstall vor jeder Änderung ab, also vor dem Zurücklegen eines bisherigen Ordners aus einem Rest,
+  # vor der Sicherung und vor dem Anhalten; zurück bleibt nur das Protokoll. Bis dahin prüfte uninstall erst vor dem
+  # Anhalten, nach Zurücklegen und Sicherung (GP1-N03, GP2-N01)
+  pids=$(reste_mit_prozessen)
+  if [ -n "$pids" ]; then
+    fehler "aus Resten abgebrochener Läufe laufen Prozesse: $pids; nichts angehalten, nichts entfernt, nichts geändert. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut 'uninstall' (Protokoll $PROTOKOLL)" 1
+  fi
   # 0. Fehlt das Ziel und liegt der bisherige Ordner in einem Rest eines abgebrochenen Updates, kommt er
   #    zuerst zurück: die Prüfung der Nutzung sieht dann seine Pools, und die Sicherung erfasst ihn
   #    (I-40); übrige Reste entfernt der Rückbau nach dem Ziel; ab 0.4.18 bei mehreren keiner (D-008)
@@ -2351,6 +2456,13 @@ uninstall_befehl() {
   #    Arbeitsordnern, und läuft der Hauptprozess nicht mehr, startet uninstall den Dienst wieder, wenn er vorher
   #    lief (GP2-01, GP1-02)
   if [ "$trotz" = 0 ]; then nutzung_pruefen erneut; fi
+  # ab 0.4.18 nach den Nachprüfungen wie in update: laufen Prozesse aus Resten abgebrochener Läufe, bricht uninstall ab,
+  # bevor es den Dienst anhält (GP1-N03, GP2-N01); seit der Prüfung zu Beginn nur noch für einen Prozess, der erst
+  # danach gestartet ist (die Sicherung bleibt dann)
+  pids=$(reste_mit_prozessen)
+  if [ -n "$pids" ]; then
+    fehler "aus Resten abgebrochener Läufe laufen Prozesse: $pids; nichts angehalten, nichts entfernt. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut 'uninstall'" 1
+  fi
   lief=0
   if fpm_hauptprozess; then lief=1; fi
   if ! dienst_anhalten; then
