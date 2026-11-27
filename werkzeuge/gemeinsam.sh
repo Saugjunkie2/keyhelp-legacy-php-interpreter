@@ -3,7 +3,10 @@
 # Läuft unter Linux und in Git Bash unter Windows (OpenSSL ab 3.0 mit Ed25519).
 #
 # 1.1.0: strenges Leseverfahren der Freigabeliste (liste_pruefen, eintrag_zu), wörtlich derselbe Block
-#        wie in install.sh 1.2.0 (Drittprüfung vom 27.11.2026, D-012); die Liste hat kein Ablaufdatum mehr
+#        wie in install.sh 1.2.0 (Drittprüfung vom 27.11.2026, D-012); die Liste hat kein Ablaufdatum mehr.
+#        Nach den Gegenproben vom 27.11.2026: eine Kommentarzeile, die nach "#" und Leerraum mit
+#        "generation" in beliebiger Schreibweise beginnt, gilt als Kopf und wird nur in der genauen Form
+#        "# generation <n>" angenommen (GP1-13)
 
 meldung() { printf '%s: %s\n' "${WERKZEUG:-werkzeug}" "$*"; }
 fehler() { printf '%s: FEHLER: %s\n' "${WERKZEUG:-werkzeug}" "$1" >&2; exit "${2:-1}"; }
@@ -76,7 +79,9 @@ liste_pruefen() (
   # $1 freigaben.txt. Gibt die Generation aus; Rückgabe 0, wenn die Liste eindeutig lesbar ist, sonst 1
   # mit dem Grund auf stderr. Verlangt: eine Datei bis 1 MiB, jede Zeile mit LF abgeschlossen, keine
   # NUL-Zeichen; genau einen Kopf "# generation <n>" (Dezimalzahl ohne führende Null, höchstens 9
-  # Ziffern); jede Zeile, in der nach "#" und Leerzeichen "generation" folgt, gilt als dieser Kopf. Andere
+  # Ziffern); jede Zeile, die nach "#" und beliebigem Leerraum (Leerzeichen, Tab und die übrigen
+  # Zeichen der Klasse space) mit "generation" in beliebiger Schreibweise beginnt, gilt als dieser Kopf
+  # und wird nur in genau dieser Form angenommen (ab den Gegenproben vom 27.11.2026, GP1-13). Andere
   # Zeilen mit "#" am Anfang werden übergangen, auch "# gueltig-bis" älterer Listen. Jede übrige Zeile ist
   # ein Eintrag "<version> <sha256> <status> <datum> [grund]" mit einzelnen Leerzeichen: status aus
   # Kleinbuchstaben, Ziffern und "-" (ein unbekannter sperrt nur sein Release), datum ein Tag, den es
@@ -84,7 +89,7 @@ liste_pruefen() (
   # jeder SHA-256 steht höchstens einmal darin
   LC_ALL=C
   local datei=$1 zeile="" groesse n=0 gelesen=0 gen=""
-  local m_kopf='^#[ ]*generation' m_gen='^# generation (0|[1-9][0-9]{0,8})$' m_wort='[A-Za-z0-9.,:;()/+_-]+'
+  local m_kopf='^#[[:space:]]*[Gg][Ee][Nn][Ee][Rr][Aa][Tt][Ii][Oo][Nn]' m_gen='^# generation (0|[1-9][0-9]{0,8})$' m_wort='[A-Za-z0-9.,:;()/+_-]+'
   local m_eintrag='^[0-9]+\.[0-9]+\.[0-9]+ ([0-9a-f]{64}) [a-z][a-z0-9-]{0,31} ([0-9]{4}-[0-9]{2}-[0-9]{2})( ('"$m_wort"'( '"$m_wort"')*))?$'
   local -A gesehen=()
   nein() { printf '%s: Freigabeliste: %s\n' "${WERKZEUG:-install.sh}" "$1" >&2; exit 1; }

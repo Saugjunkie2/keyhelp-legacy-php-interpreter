@@ -36,7 +36,13 @@
 #        ergibt Exit 6 (D-005); SHA256SUMS muss install.sh nennen, INSTALL_SH_VERSION muss zum install.sh
 #        des Releases passen, INSTALL_SH_MIN darf nicht darüber liegen (D-016); Systempfade zuerst, beim
 #        Installieren nur sie, BASH_ENV, ENV und CDPATH geleert, curl -q, wget --no-config, für curl und
-#        wget dieselbe Größen- und Zeitgrenze (D-027); das Protokoll nennt die Generation einmal (D-029)
+#        wget dieselbe Größen- und Zeitgrenze (D-027); das Protokoll nennt die Generation einmal (D-029).
+#        Nach den Gegenproben vom 27.11.2026: als root ohne TMPDIR, in jedem Lauf ohne OPENSSL_CONF,
+#        OPENSSL_ENGINES und OPENSSL_MODULES, weil sie auf die Signaturprüfung wirken; Proxy- und
+#        Zertifikatsvariablen bleiben, sie betreffen nur den Transport (GP1-06); eine Kommentarzeile, die
+#        nach "#" und Leerraum mit "generation" in beliebiger Schreibweise beginnt, gilt als Kopf und wird
+#        nur in der genauen Form angenommen (GP1-13); fehlt der Zustand nach Exit 0 des Installers, etwa
+#        nach einem gleichzeitigen uninstall, sagt die Meldung zu Exit 6 das (GP2-07)
 # 1.1.1: Befunde der unabhängigen Gegenprüfung vom 26.11.2026: ein unlesbarer festgehaltener Schlüssel
 #        endet mit Meldung und Exit 3 statt still (mit --neuer-schluessel ersetzt), eine unlesbare
 #        Generation mit Exit 5; Schlüssel und Generation werden über eine temporäre Datei geschrieben und
@@ -55,6 +61,13 @@ export LC_ALL=C.UTF-8
 # ab 1.2.0 die Systempfade vor dem geerbten Pfad, beim Installieren nur sie; keine Startdateien für die
 # Shells, die dieses Skript startet (D-027)
 unset BASH_ENV ENV CDPATH
+# ab den Gegenproben vom 27.11.2026 (GP1-06): keine geerbte Konfiguration, keine Engines und keine
+# Provider-Module für openssl, weil sie die Prüfung der Signaturen ändern können. Als root kein TMPDIR:
+# der temporäre Ordner, aus dem der Installer startet, liegt dann in /tmp und nicht in einem Ordner, den
+# ein anderer Benutzer umbenennen kann. Proxy-Variablen, SSL_CERT_FILE, SSL_CERT_DIR und CURL_CA_BUNDLE
+# bleiben: sie betreffen nur den Transport, dessen Inhalt Signatur und SHA-256 schützen
+unset OPENSSL_CONF OPENSSL_ENGINES OPENSSL_MODULES
+if [ "$EUID" -eq 0 ]; then unset TMPDIR; fi
 SYSTEMPFAD=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 PATH=$SYSTEMPFAD${PATH:+:$PATH}
 
@@ -109,7 +122,8 @@ Exit: 0 Erfolg, 1 Fehler (etwa ein Download) oder ein anderer Lauf ist aktiv, 2 
 3 Signatur, Prüfsumme oder Freigabeliste falsch, 4 Voraussetzung fehlt, 5 zum Schutz abgelehnt
 (Freigabe fehlt oder widerrufen, ältere Freigabeliste, älteres Release); nach dem Start des
 Installers dessen Exit-Code, aber 6, wenn er mit 0 endete und install.sh den Schlüssel nicht
-festhalten konnte (Ursache unter /var/lib/khli-php56 beheben, der nächste Lauf holt das nach).
+festhalten konnte (Ursache unter /var/lib/khli-php56 beheben, der nächste Lauf holt das nach)
+oder der Zustand inzwischen fehlt, etwa durch ein gleichzeitiges uninstall (khli-php56 status).
 TEXT
 }
 
@@ -186,7 +200,9 @@ liste_pruefen() (
   # $1 freigaben.txt. Gibt die Generation aus; Rückgabe 0, wenn die Liste eindeutig lesbar ist, sonst 1
   # mit dem Grund auf stderr. Verlangt: eine Datei bis 1 MiB, jede Zeile mit LF abgeschlossen, keine
   # NUL-Zeichen; genau einen Kopf "# generation <n>" (Dezimalzahl ohne führende Null, höchstens 9
-  # Ziffern); jede Zeile, in der nach "#" und Leerzeichen "generation" folgt, gilt als dieser Kopf. Andere
+  # Ziffern); jede Zeile, die nach "#" und beliebigem Leerraum (Leerzeichen, Tab und die übrigen
+  # Zeichen der Klasse space) mit "generation" in beliebiger Schreibweise beginnt, gilt als dieser Kopf
+  # und wird nur in genau dieser Form angenommen (ab den Gegenproben vom 27.11.2026, GP1-13). Andere
   # Zeilen mit "#" am Anfang werden übergangen, auch "# gueltig-bis" älterer Listen. Jede übrige Zeile ist
   # ein Eintrag "<version> <sha256> <status> <datum> [grund]" mit einzelnen Leerzeichen: status aus
   # Kleinbuchstaben, Ziffern und "-" (ein unbekannter sperrt nur sein Release), datum ein Tag, den es
@@ -194,7 +210,7 @@ liste_pruefen() (
   # jeder SHA-256 steht höchstens einmal darin
   LC_ALL=C
   local datei=$1 zeile="" groesse n=0 gelesen=0 gen=""
-  local m_kopf='^#[ ]*generation' m_gen='^# generation (0|[1-9][0-9]{0,8})$' m_wort='[A-Za-z0-9.,:;()/+_-]+'
+  local m_kopf='^#[[:space:]]*[Gg][Ee][Nn][Ee][Rr][Aa][Tt][Ii][Oo][Nn]' m_gen='^# generation (0|[1-9][0-9]{0,8})$' m_wort='[A-Za-z0-9.,:;()/+_-]+'
   local m_eintrag='^[0-9]+\.[0-9]+\.[0-9]+ ([0-9a-f]{64}) [a-z][a-z0-9-]{0,31} ([0-9]{4}-[0-9]{2}-[0-9]{2})( ('"$m_wort"'( '"$m_wort"')*))?$'
   local -A gesehen=()
   nein() { printf '%s: Freigabeliste: %s\n' "${WERKZEUG:-install.sh}" "$1" >&2; exit 1; }
@@ -664,9 +680,15 @@ main() {
   set -e
   if [ -n "$signal" ]; then warnung "Signal $signal erhalten, der Installer hat seinen Lauf beendet"; fi
   # ab 1.2.0 nach Exit 0 unter der Sperre des Installers (ein parallel gestartetes uninstall darf zu Ende
-  # laufen); scheitert das Festhalten, endet install.sh mit 6 statt 0 (D-004, D-005)
+  # laufen); scheitert das Festhalten, endet install.sh mit 6 statt 0 (D-004, D-005). Fehlt zustand.env
+  # unter der Sperre, hat ein anderer Lauf den Zustand entfernt: dann nennt die Meldung das (GP2-07)
   if [ "$rc" -eq 0 ]; then
-    if ! installer_sperre -w 600 || ! schluessel_festhalten; then
+    local gesperrt=0
+    if installer_sperre -w 600; then gesperrt=1; fi
+    if [ "$gesperrt" = 1 ] && [ ! -e "$ZUSTAND_DATEI" ] && [ ! -L "$ZUSTAND_DATEI" ]; then
+      rc=6
+      warnung "der Installer endete mit 0, aber $ZUSTAND_DATEI fehlt inzwischen, etwa durch ein gleichzeitiges uninstall; PHP 5.6 dieses Projekts ist dann nicht mehr eingerichtet, der Schlüssel ist nicht festgehalten (Exit 6). Stand prüfen mit: khli-php56 status"
+    elif [ "$gesperrt" = 0 ] || ! schluessel_festhalten; then
       rc=6
       warnung "installiert, aber den Schlüssel SHA256:$FINGERABDRUCK nicht unter $ZUSTAND_ORDNER festgehalten (Exit 6); Ursache beheben, der nächste Lauf holt das nach"
     fi

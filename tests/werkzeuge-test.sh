@@ -10,7 +10,13 @@
 #        Pflicht und seine Fassung gegen RELEASE (I27, I28, I30), Systempfade zuerst (I29), dieselbe
 #        Downloadgrenze für curl und wget (H01, H02, nur wo ulimit -f geht), Protokoll (L01), Schreiben des
 #        Zustands (Z00 bis Z07); Teil B: Generation vor Status und Installer (B07b, B18, B19, B24), Sperren
-#        (B23, B25, B26), Zustand vor dem Start und Exit 6 (B01c, B20 bis B22)
+#        (B23, B25, B26), Zustand vor dem Start und Exit 6 (B01c, B20 bis B22). Nach den Gegenproben vom
+#        27.11.2026: OPENSSL_CONF aus der Umgebung wirkt nicht (I31), als root kein TMPDIR (B27, B27b)
+#        (GP1-06); Kopfvarianten "generation" werden abgelehnt (K46 bis K46e, GP1-13); ein Lesefehler im
+#        Werkzeug bricht ab (K47, GP1-08); K23 bis K26, K29 und K30 mit einer Zeile gueltig-bis und mit
+#        geprüfter Meldung, damit sie auch gegen install.sh 1.1.1 am eigentlichen Fehler scheitern
+#        (GP1-14); ein gleichzeitig entfernter Zustand nach Exit 0 des Installers (B28, GP2-07); das
+#        Werkzeug entfernt nie einen Eintrag, ein Widerruf wechselt nur den Status (K48 bis K48h)
 # 1.2.0: für install.sh 1.1.1 und freigabe-eintragen.sh 1.2.0 (unabhängige Gegenprüfung vom 26.11.2026):
 #        unbekannter Status in der Liste (K18), Schlüsselwechsel mit fortgeführter Generation (K15 bis K17,
 #        G-03), -- --original <datei> erreicht den Installer (B05b, T-01), nach einem Exit ungleich 0 wird
@@ -169,8 +175,9 @@ cat > "$r/installer/khli-php56.sh" <<EOF
 # Attrappe des Installers für tests/werkzeuge-test.sh: schreibt ihre Argumente und endet. Mit
 # KHLI_TEST_SPERRE sperrt sie diese Datei wie der echte Installer mit flock -n und endet mit 1, wenn sie
 # belegt ist; mit KHLI_TEST_ZUSTAND legt sie bei install dort zustand.env an wie der echte Installer, mit
-# KHLI_TEST_STOERUNG legt sie dort einen Ordner an, mit KHLI_TEST_BARRIERE wartet sie auf eine Zeile aus
-# dieser FIFO und meldet vorher mit <fifo>.da, dass sie läuft
+# KHLI_TEST_STOERUNG legt sie dort einen Ordner an, mit KHLI_TEST_ENTFERNEN entfernt sie diesen Ordner
+# wie ein gleichzeitiges uninstall, mit KHLI_TEST_BARRIERE wartet sie auf eine Zeile aus dieser FIFO und
+# meldet vorher mit <fifo>.da, dass sie läuft
 KHLI_VERSION=0.4.16
 ORIGINAL_BUILD=20261103164601
 ORIGINAL_NAME=php_5.6.40_\$ORIGINAL_BUILD.tar.gz
@@ -187,6 +194,7 @@ if [ -n "\${KHLI_TEST_ZUSTAND:-}" ] && [ "\${1:-}" = install ]; then
   mkdir -p "\$KHLI_TEST_ZUSTAND" && printf 'KHLI_VERSION=0.4.16\nSTATUS=installiert\n' > "\$KHLI_TEST_ZUSTAND/zustand.env"
 fi
 [ -z "\${KHLI_TEST_STOERUNG:-}" ] || mkdir -p "\$KHLI_TEST_STOERUNG"
+[ -z "\${KHLI_TEST_ENTFERNEN:-}" ] || rm -rf -- "\$KHLI_TEST_ENTFERNEN"
 if [ -n "\${KHLI_TEST_BARRIERE:-}" ]; then : > "\$KHLI_TEST_BARRIERE.da"; read -r _ < "\$KHLI_TEST_BARRIERE"; fi
 exit "\${KHLI_TEST_EXIT:-0}"
 EOF
@@ -406,6 +414,11 @@ EOF
 chmod +x "$t/falschpfad/openssl"
 fall I29 3 env PATH="$t/falschpfad:$PATH" bash "$inst" --quelle "$t/i4" --nur-pruefen --ohne-zweiten-kanal
 pruefe I29a ausgabe_hat "Signatur von SHA256SUMS ist ungültig"
+# ab den Gegenproben vom 27.11.2026 (GP1-06): eine geerbte OpenSSL-Konfiguration wirkt nicht auf die
+# Prüfung; diese lädt nur den Provider null, mit ihr kann openssl keinen Schlüssel lesen (vorher Exit 3)
+printf 'openssl_conf = openssl_init\n[openssl_init]\nproviders = provider_sect\n[provider_sect]\nnull = null_sect\n[null_sect]\nactivate = 1\n' > "$t/null.cnf"
+fall I31 0 env OPENSSL_CONF="$t/null.cnf" OPENSSL_MODULES="$t/gibt-es-nicht" OPENSSL_ENGINES="$t/gibt-es-nicht" bash "$inst" --quelle "$t/r1" --nur-pruefen --ohne-zweiten-kanal
+pruefe I31a ausgabe_hat "Release 0.4.16 geprüft: Signatur gültig"
 # ab install.sh 1.2.0 (D-029): das Protokoll nennt die Generation einmal
 sed -n '/^protokollieren() {/,/^}/p' "$inst" > "$t/protokoll-funktion.sh"
 fall L01 0 bash -c 'set -u; . "$1"; PROTOKOLL_ORDNER=$2 INSTALL_SH_VERSION=x R_VERSION=0.4.16 SUMMEN_SHA=s FINGERABDRUCK=f BASIS=b
@@ -591,24 +604,48 @@ echo "== Teil A: strenges Leseverfahren der Freigabeliste (D-012)"
 kanal_liste kanal22 "$kopf"$'\n''# generation 9'$'\n''# generation 1'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
 fall K22 3 bash "$t/install-kanal22.sh" --quelle "$t/r1" --nur-pruefen
 pruefe K22a ausgabe_hat "nennt eine zweite Generation"
-kanal_liste kanal23 "$kopf"$'\n''# generation 010'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+# ab den Gegenproben vom 27.11.2026 (GP1-14) tragen K23 bis K26, K29, K30 und K46 eine gültige Zeile
+# gueltig-bis wie die Listen bis Generation 2: install.sh 1.1.1 lehnt eine Liste ohne sie ab, mit ihr
+# scheitern diese Fälle dort nur am eigentlichen Fehler; ab 1.2.0 ist die Zeile ein Kommentar. Jeder Fall
+# prüft dazu die Meldung
+bis="# gueltig-bis $(date -u -d '+30 days' +%Y-%m-%d)"
+kanal_liste kanal23 "$kopf"$'\n'"$bis"$'\n''# generation 010'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
 fall K23 3 bash "$t/install-kanal23.sh" --quelle "$t/r1" --nur-pruefen
-kanal_liste kanal24 "$kopf"$'\n''# generation 1234567890'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+pruefe K23a ausgabe_hat 'Zeile 3 hat nicht die Form "# generation <n>"'
+kanal_liste kanal24 "$kopf"$'\n'"$bis"$'\n''# generation 1234567890'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
 fall K24 3 bash "$t/install-kanal24.sh" --quelle "$t/r1" --nur-pruefen
-kanal_liste kanal25 "$kopf"$'\n''# generation 99999999999999999999'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+pruefe K24a ausgabe_hat 'Zeile 3 hat nicht die Form "# generation <n>"'
+kanal_liste kanal25 "$kopf"$'\n'"$bis"$'\n''# generation 99999999999999999999'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
 fall K25 3 bash "$t/install-kanal25.sh" --quelle "$t/r1" --nur-pruefen
-kanal_liste kanal26 "$kopf"$'\n''#generation 9'$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+pruefe K25a ausgabe_hat 'Zeile 3 hat nicht die Form "# generation <n>"'
+kanal_liste kanal26 "$kopf"$'\n'"$bis"$'\n''#generation 9'$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
 fall K26 3 bash "$t/install-kanal26.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K26a ausgabe_hat 'Zeile 3 hat nicht die Form "# generation <n>"'
+# ab den Gegenproben vom 27.11.2026 (GP1-13): auch Großschreibung, Tab und andere Leerzeichen nach "#"
+# ergeben einen Kopf, der nur in der genauen Form gilt (vorher galten diese Zeilen als Kommentar)
+kanal_liste kanal46 "$kopf"$'\n'"$bis"$'\n''# Generation 9'$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K46 3 bash "$t/install-kanal46.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K46a ausgabe_hat 'Zeile 3 hat nicht die Form "# generation <n>"'
+kanal_liste kanal46b "$kopf"$'\n'"$bis"$'\n''# generation 3'$'\n'$'#\tgeneration 9'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K46b 3 bash "$t/install-kanal46b.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K46c ausgabe_hat 'Zeile 4 hat nicht die Form "# generation <n>"'
+kanal_liste kanal46d "$kopf"$'\n'"$bis"$'\n''#GENERATION 9'$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K46d 3 bash "$t/install-kanal46d.sh" --quelle "$t/r1" --nur-pruefen
+# Gegenprobe: ein anderes Wort nach "# gen" bleibt ein Kommentar
+kanal_liste kanal46e "$kopf"$'\n''# genau eine Generation je Liste'$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K46e 0 bash "$t/install-kanal46e.sh" --quelle "$t/r1" --nur-pruefen
 kanal_liste kanal27 "$kopf"$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'"0.4.16 $summe1 widerrufen $heute Test"$'\n'
 fall K27 3 bash "$t/install-kanal27.sh" --quelle "$t/r1" --nur-pruefen
 pruefe K27a ausgabe_hat "ein zweites Mal"
 kanal_liste kanal28 "$kopf"$'\n''# generation 3'$'\n'"9.9.9 $summe1 gueltig $heute"$'\n'
 fall K28 3 bash "$t/install-kanal28.sh" --quelle "$t/r1" --nur-pruefen
 pruefe K28a ausgabe_hat "unter der Version 9.9.9, das Release nennt 0.4.16"
-kanal_liste kanal29 "$kopf"$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig 2026-13-45"$'\n'
+kanal_liste kanal29 "$kopf"$'\n'"$bis"$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig 2026-13-45"$'\n'
 fall K29 3 bash "$t/install-kanal29.sh" --quelle "$t/r1" --nur-pruefen
-kanal_liste kanal30 "$kopf"$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute  zusatz"$'\n'
+pruefe K29a ausgabe_hat "Zeile 4 nennt den Tag 2026-13-45, den es nicht gibt"
+kanal_liste kanal30 "$kopf"$'\n'"$bis"$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute  zusatz"$'\n'
 fall K30 3 bash "$t/install-kanal30.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K30a ausgabe_hat "Zeile 4 hat nicht die Form <version> <sha256> <status> <datum> [grund]"
 mkdir -p "$t/kanal31"
 printf '%s\n# generation 3\n0.4.16 %s\0%s gueltig %s\n' "$kopf" "${summe1:0:10}" "${summe1:10}" "$heute" > "$t/kanal31/freigaben.txt"
 signieren "$t/kanal31/freigaben.txt" "$t/privat/khli-release-ed25519.key"
@@ -657,6 +694,51 @@ pruefe K42a grep -qx '# generation 3' "$t/kanal42/freigaben.txt"
 pruefe K42b bash -c "! grep -q 'gueltig-bis' '$t/kanal42/freigaben.txt'"
 pruefe K42c grep -qx "0.4.15 $h15 widerrufen 2026-11-27 ersetzt durch 0.4.17, Befunde der Drittpruefung" "$t/kanal42/freigaben.txt"
 pruefe K42d ausgabe_hat "Hinweis: die bisherige Liste hatte eine Zeile gueltig-bis"
+# das Werkzeug lehnt eine vorhandene Liste mit Kopfvariante ebenso ab und ändert nichts (GP1-13)
+cp -r "$t/kanal46" "$t/kanal46f"
+vorher=$(sha256 "$t/kanal46f/freigaben.txt")
+fall_mit_eingabe K46f 3 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal46f/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K46g test "$(sha256 "$t/kanal46f/freigaben.txt")" = "$vorher"
+# ab den Gegenproben vom 27.11.2026 (GP1-08): scheitert das Lesen der bisherigen Einträge (grep mit Exit 2,
+# hier eine Attrappe vorn im Pfad), bricht das Werkzeug ab; vorher entstand eine signierte Liste nur mit dem
+# neuen Eintrag, ohne den Widerruf von r1
+mkdir -p "$t/grepfalle"
+cat > "$t/grepfalle/grep" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = -v ]; then echo "grep: Lesefehler (Attrappe)" >&2; exit 2; fi
+exec $(command -v grep) "\$@"
+EOF
+chmod +x "$t/grepfalle/grep"
+cp -r "$t/kanal" "$t/kanal47"
+vorher=$(sha256 "$t/kanal47/freigaben.txt")
+fall_mit_eingabe K47 1 "$PW"$'\n' env PATH="$t/grepfalle:$PATH" bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal47/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K47a ausgabe_hat "ließ sich nicht lesen (grep endete mit 2); nichts geändert"
+pruefe K47b test "$(sha256 "$t/kanal47/freigaben.txt")" = "$vorher"
+pruefe K47c test ! -e "$t/kanal47/freigaben.txt.sperre"
+# ab den Gegenproben vom 27.11.2026: kein Lauf entfernt einen Eintrag. Eine cat-Attrappe vorn im Pfad lässt
+# beim Zusammensetzen der neuen Liste die Zeile des widerrufenen r1 weg; die neue Liste wäre gültig lesbar.
+# Erwartet: Exit 3, nichts signiert, Liste und Signatur unverändert (vorher Exit 0, Widerruf verloren)
+mkdir -p "$t/catfalle"
+cat > "$t/catfalle/cat" <<EOF
+#!/bin/bash
+if [ -n "\${KHLI_TEST_WEGLASSEN:-}" ]; then exec $(command -v grep) -vF -- "\$KHLI_TEST_WEGLASSEN" "\$@"; fi
+exec $(command -v cat) "\$@"
+EOF
+chmod +x "$t/catfalle/cat"
+cp -r "$t/kanal" "$t/kanal48"
+vorher=$(sha256 "$t/kanal48/freigaben.txt")
+vorher_sig=$(sha256 "$t/kanal48/freigaben.txt.sig")
+fall_mit_eingabe K48 3 "$PW"$'\n' env PATH="$t/catfalle:$PATH" KHLI_TEST_WEGLASSEN="$summe1" bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal48/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K48a ausgabe_hat "enthält den bisherigen Eintrag mit dem SHA-256 $summe1 nicht mehr"
+pruefe K48b test "$(sha256 "$t/kanal48/freigaben.txt")" = "$vorher"
+pruefe K48c test "$(sha256 "$t/kanal48/freigaben.txt.sig")" = "$vorher_sig"
+pruefe K48d test -z "$(ls -A "$t/kanal48" | grep -v '^freigaben\.txt\(\.sig\)\?$')"
+# Gegenfall: ein normaler Widerruf wechselt nur den Status; alle bisherigen Einträge bleiben
+cp -r "$t/kanal" "$t/kanal48w"
+fall_mit_eingabe K48e 0 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal48w/freigaben.txt" "$t/r2" "$t/privat/khli-release-ed25519.key" widerrufen "Test K48"
+pruefe K48f grep -q "^0.4.16 $summe2 widerrufen [0-9-]* Test K48$" "$t/kanal48w/freigaben.txt"
+pruefe K48g grep -q "^0.4.16 $summe1 widerrufen [0-9-]* Test eines Widerrufs$" "$t/kanal48w/freigaben.txt"
+pruefe K48h grep -qx '# generation 4' "$t/kanal48w/freigaben.txt"
 
 echo "== Teil A: nur ein Lauf je Liste, Vergleich vor dem Ersetzen (D-013)"
 # eine liegengebliebene Sperre: Exit 1, Liste und Sperre bleiben
@@ -863,12 +945,30 @@ if [ "$(id -u)" = 0 ] && [ "$(cut -d. -f1 /etc/debian_version 2> /dev/null)" = 1
   pruefe B26b test "$rc_p1" = 0
   pruefe B26c test "$(schluessel_fingerabdruck "$pin")" = "$(schluessel_fingerabdruck "$r/schluessel/release-ed25519.pub")"
   rm -f "$t/barriere" "$t/barriere.da" "$t/pin.sik"
+  # ab den Gegenproben vom 27.11.2026 (GP1-06): als root gilt TMPDIR nicht, der temporäre Ordner liegt in
+  # /tmp (vorher: ein TMPDIR, das es nicht gibt, ergab Exit 1)
+  fall B27 0 env TMPDIR="$t/gibt-es-nicht" bash "$inst" --quelle "$t/r1" --nur-pruefen --ohne-zweiten-kanal
+  pruefe B27a test ! -e "$t/gibt-es-nicht"
+  # ab den Gegenproben vom 27.11.2026 (GP2-07): ein gleichzeitiges uninstall entfernt den Zustand, während
+  # der Installer läuft; Exit 6 mit eigener Meldung statt "installiert, aber", nichts neu angelegt
+  rm -rf "$t/zustand28.sik"
+  cp -a /var/lib/khli-php56 "$t/zustand28.sik"
+  fall B28 6 env KHLI_TEST_ENTFERNEN=/var/lib/khli-php56 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
+  pruefe B28a ausgabe_hat "fehlt inzwischen, etwa durch ein gleichzeitiges uninstall"
+  pruefe B28b bash -c "! grep -q 'installiert, aber' '$t/aus.txt'"
+  pruefe B28c test ! -e /var/lib/khli-php56
+  pruefe B28d bash -c "tail -n 1 /var/log/khli-php56/install-sh.log | grep -q 'update, Exit 6\$'"
+  rm -rf /var/lib/khli-php56
+  cp -a "$t/zustand28.sik" /var/lib/khli-php56
   mkdir -p /tmp/khli-test-nobody
   cp -r "$t/r1" /tmp/khli-test-nobody/r1
   chmod -R a+rX /tmp/khli-test-nobody
   if command -v setpriv > /dev/null; then
     fall B13 4 setpriv --reuid=65534 --regid=65534 --clear-groups bash /tmp/khli-test-nobody/r1/install.sh --quelle /tmp/khli-test-nobody/r1 --ohne-zweiten-kanal
     fall B14 0 setpriv --reuid=65534 --regid=65534 --clear-groups env TMPDIR=/tmp bash /tmp/khli-test-nobody/r1/install.sh --quelle /tmp/khli-test-nobody/r1 --nur-pruefen --ohne-zweiten-kanal
+    # ohne root gilt TMPDIR weiter (GP1-06 betrifft nur root)
+    fall B27b 1 setpriv --reuid=65534 --regid=65534 --clear-groups env TMPDIR=/tmp/khli-test-nobody/gibt-es-nicht bash /tmp/khli-test-nobody/r1/install.sh --quelle /tmp/khli-test-nobody/r1 --nur-pruefen --ohne-zweiten-kanal
+    pruefe B27c ausgabe_hat "kein temporärer Ordner"
   fi
   unset KHLI_TEST_AUFRUF KHLI_TEST_ZUSTAND KHLI_TEST_SPERRE
 else

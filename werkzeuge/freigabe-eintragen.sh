@@ -23,7 +23,7 @@
 # liegen, nach Prüfung von Hand entfernen.
 # Ergebnis: freigaben.txt und freigaben.txt.sig im selben Ordner; beide kommen danach zusammen auf den
 # zweiten Kanal (zwischen den beiden Uploads lehnt install.sh die Liste kurz ab).
-# Exit: 0 eingetragen und geprüft, 1 ein anderer Lauf ist aktiv oder Schreiben gescheitert,
+# Exit: 0 eingetragen und geprüft, 1 ein anderer Lauf ist aktiv, Lesen oder Schreiben gescheitert,
 #       2 falscher Aufruf, 3 Signatur, Liste oder Release falsch, 4 Voraussetzung fehlt
 #
 # 1.3.0: Befunde der Drittprüfung vom 27.11.2026 und Entscheidung des Betreibers vom 27.11.2026: die Liste
@@ -32,7 +32,11 @@
 #        vorhandene und die neue Liste gehen durch das strenge Leseverfahren aus gemeinsam.sh, die
 #        Generation ist streng dezimal, ein Widerruf verlangt die Version des Eintrags, der Grund einzelne
 #        Leerzeichen (D-012); Sperre je Liste, Vergleich vor dem Ersetzen, eindeutige temporäre Dateien,
-#        das Paar wird danach geprüft (D-013)
+#        das Paar wird danach geprüft (D-013). Nach den Gegenproben vom 27.11.2026: ein Lesefehler beim
+#        Übernehmen der bisherigen Einträge bricht mit Exit 1 ab und gilt nicht als leere Liste (GP1-08);
+#        der Kopf "generation" wird wie in install.sh in jeder Schreibweise erkannt (GP1-13, gemeinsam.sh);
+#        vor dem Signieren muss jeder SHA-256 der bisherigen Liste auch in der neuen stehen, sonst Exit 3
+#        ohne Signatur und ohne Schreiben: kein Lauf entfernt einen Eintrag, ein Widerruf geht nie verloren
 # 1.2.0: --bisheriger-schluessel für einen Schlüsselwechsel, die Generation läuft weiter (unabhängige
 #        Gegenprüfung vom 26.11.2026, G-03)
 # 1.1.0: Generation und Ablaufdatum in der Liste, Modus --erneuern, Kopf in ASCII, Prüfung gegen
@@ -110,6 +114,7 @@ datum=$(date -u +%Y-%m-%d)
 # angelegt wird nur, wenn beide fehlen (D-011). Die vorhandene Liste geht durch dasselbe strenge
 # Leseverfahren wie in install.sh, die Generation ist danach eine Dezimalzahl ohne führende Null (D-012)
 generation=0 alt_liste=fehlt alt_sig=fehlt datumszeile=0
+declare -A alte_sha=() neu_sha=()
 : > "$tmp/eintraege.txt"
 if [ -e "$liste" ] || [ -L "$liste" ] || [ -e "$liste.sig" ] || [ -L "$liste.sig" ]; then
   [ -f "$liste" ] && [ -f "$liste.sig" ] \
@@ -124,8 +129,20 @@ if [ -e "$liste" ] || [ -L "$liste" ] || [ -e "$liste.sig" ] || [ -L "$liste.sig
     pruefen "$liste" "$liste.sig" || fehler "die vorhandene Liste ist nicht mit dem Schlüssel des Repositorys signiert; nach einem Schlüsselwechsel: --bisheriger-schluessel <alter-öffentlicher-schlüssel>; nach einem abgebrochenen Lauf Liste und Signatur zusammen aus Git wiederherstellen" 3
   fi
   generation=$(liste_pruefen "$liste") || fehler "die vorhandene Liste ist gültig signiert, aber nicht eindeutig lesbar (Grund in der Zeile davor); nichts geändert" 3
+  # ab den Gegenproben vom 27.11.2026: die SHA-256 aller bisherigen Einträge, nur mit Bash-Mitteln aus der
+  # eben geprüften Liste gelesen, unabhängig von grep und cat, mit denen die neue Liste entsteht
+  while IFS= read -r z; do
+    case $z in '#'*) continue ;; esac
+    r=${z#* }
+    alte_sha[${r%% *}]=1
+  done < "$liste"
   if grep -q '^#[[:space:]]*gueltig-bis' "$liste"; then datumszeile=1; fi
-  grep -v '^#' "$liste" > "$tmp/eintraege.txt" || true
+  # ab den Gegenproben vom 27.11.2026 (GP1-08): Exit 1 von grep heißt "keine Eintragszeile", ein
+  # Lesefehler (Exit 2 und höher) bricht ab; sonst entstünde eine gültig signierte Liste ohne die
+  # bisherigen Einträge und Widerrufe
+  rc=0
+  grep -v '^#' -- "$liste" > "$tmp/eintraege.txt" || rc=$?
+  [ "$rc" -le 1 ] || fehler "die vorhandene Liste $liste ließ sich nicht lesen (grep endete mit $rc); nichts geändert" 1
 fi
 eintrag=$(eintrag_zu "$tmp/eintraege.txt" "$summe")
 case "$modus" in
@@ -155,6 +172,17 @@ generation=$((generation + 1))
 LC_ALL=C grep -q '[^ -~]' "$tmp/neu.txt" && fehler "die neue Liste enthält Zeichen außerhalb von ASCII" 3
 # ab 1.3.0 prüft das Werkzeug die neue Liste vor dem Signieren mit demselben Leseverfahren wie install.sh
 liste_pruefen "$tmp/neu.txt" > /dev/null || fehler "die neue Liste wäre nicht eindeutig lesbar (Grund in der Zeile davor); nichts geschrieben" 3
+# ab den Gegenproben vom 27.11.2026: kein Lauf entfernt einen Eintrag, damit nie ein Widerruf verloren geht;
+# jeder SHA-256 der bisherigen Liste muss in der neuen stehen, ein Wechsel von gueltig auf widerrufen ist
+# erlaubt. Geprüft vor der Passphrase, also bevor etwas signiert oder geschrieben wird
+while IFS= read -r z; do
+  case $z in '#'*) continue ;; esac
+  r=${z#* }
+  neu_sha[${r%% *}]=1
+done < "$tmp/neu.txt"
+for s in "${!alte_sha[@]}"; do
+  [ -n "${neu_sha[$s]:-}" ] || fehler "die neue Liste enthält den bisherigen Eintrag mit dem SHA-256 $s nicht mehr; ein Eintrag wird nie entfernt. Nichts signiert, nichts geschrieben" 3
+done
 
 passphrase_lesen "Passphrase für $key"
 rc=0
