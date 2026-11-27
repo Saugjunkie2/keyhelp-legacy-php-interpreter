@@ -2,6 +2,79 @@
 
 Ein Release trägt die Version seines Installers. Neue Einträge oben. / A release carries the version of its installer. Newest entries first.
 
+## 0.4.18 (in Vorbereitung / in preparation)
+
+Korrekturen aus einer zweiten statischen Drittprüfung vom 27.11.2026 zum Stand nach Release 0.4.17 (35 Punkte, Kürzel D-001 bis D-035). Noch nicht veröffentlicht; die Testzahlen im README gelten bis dahin für 0.4.17. / Fixes from a second static third-party review of 27 November 2026 (35 points, D-001 to D-035). Not yet published; the test figures in the README still apply to 0.4.17.
+
+Freigabeliste und Widerruf / release list and revocation:
+
+- Die Freigabeliste hat kein Ablaufdatum mehr; Retrowork hat das am 27.11.2026 so entschieden. `install.sh` 1.2.0 und die Werkzeuge kennen kein Ablaufdatum, eine Zeile `# gueltig-bis` älterer Listen ist ein Kommentar; `--gueltig-tage` und `--erneuern` entfallen. Folge: Eine ältere, gültig signierte Liste bleibt für Server ohne gespeicherte neuere Generation zeitlich unbegrenzt annehmbar (Grenze in `docs/signatur.md`). / The release list no longer has an expiry date; the resulting limit is documented.
+- Mit dem Erscheinen von 0.4.18 wird 0.4.17 widerrufen (Grund `ersetzt durch 0.4.18`); die neue Fassung der Liste hat dann keine Zeile `# gueltig-bis` mehr. `install.sh` 1.1.1 aus 0.4.17 lehnt eine Liste ohne diese Zeile ab und startet nichts mehr (Exit 3); Server mit 0.4.17 aktualisieren mit dem Befehl aus dem README auf 0.4.18, festgehaltener Schlüssel und Generation bleiben gültig. `install.sh` 1.0.0 aus 0.4.15 beachtet den Widerruf weiter. / With the release of 0.4.18, 0.4.17 will be revoked; install.sh 1.1.1 then refuses the list without expiry date, servers update with the README command.
+
+Installer `khli-php56.sh` 0.4.18:
+
+- Prozesse des Dienstes werden über `/proc` erkannt, Haupt- und Arbeitsprozesse, auch ohne PID-Datei und mit gelöschtem Programm. `uninstall` hält den Dienst vor KeyHelps `uninstall.sh` an, entfernt nichts, solange einer läuft, und prüft danach erneut; `update` prüft unmittelbar vor dem Umbenennen erneut. Selbst beendet der Installer dabei keinen Prozess (D-001, D-002). / No removal or swap while a process of the service runs.
+- Ohne Eintrag des eigenen Laufs im apt-Protokoll gilt keines der geplanten Pakete als eigenes; `uninstall` lässt sie stehen (D-006, Teil A). / Packages count as own only with an entry in the apt log.
+- Bleiben beim Rückbau Pakete stehen, bleiben Zustand (`RUECKBAU=pakete_offen`) und Prüfwerkzeug; ein erneuter `uninstall` prüft alles neu; die tägliche Prüfung geht sofort (D-007). / An incomplete removal can be continued.
+- `TAUSCH=offen` steht im Zustand, bis der Tausch eines `update` bestätigt ist; `check` meldet den Vermerk, und das nächste `update` baut voll auf, auch nach dem Zurückholen aus einem Rest. Die Rücknahme legt den Zustand als Letztes zurück. Fehlt das Ziel und liegen mehrere Reste mit einem bisherigen Ordner vor, bricht der Installer ab, ohne etwas zu ändern (D-008). / Swap marker in the state; several leftovers abort.
+- Die Suche nach Nutzung in Crontabs und systemd-Units läuft je Ordner; ein Lesefehler ergibt Exit 5, ein fehlender Ordner gilt als leer, und `uninstall` prüft die Nutzung unmittelbar vor dem Eingriff ein zweites Mal. Bis 0.4.17 galt ein Lesefehler als keine Nutzung, entgegen `docs/betrieb.md` (D-009). / Read errors block the removal, as the documentation already said.
+- `check`: eine fehlende oder unvollständige ELF-Tabelle ist ein Befund; die Ziele der symbolischen Verknüpfungen und von `/usr/bin/keyhelp-php56` werden geprüft; der SHA-256 des Manifests steht im Zustand (D-020, Teile). / More complete integrity check.
+- `check` wertet den Exit-Code von `php-fpm -t` aus; ohne Pools gilt nur genau Exit 78 mit den vier bekannten Zeilen, „Failed loading" ist ein Befund; `php -m` läuft einmal je Prüfung (D-021). / The FPM check uses the exit code.
+- Modullisten und Tabelle der Verknüpfungen gehören zur Rücknahme (D-022). / Module lists are part of the rollback.
+- Der Zustand wird in einem Durchgang mit Prüfung jedes Schritts und einem einzigen `mv` geschrieben; ein Schreibfehler wird gemeldet (D-023). / The state writer checks every step.
+- `check --module-merken` läuft unter der exklusiven Sperre; der leichte Zweig von `update` schreibt die Fassung vor dem Prüfwerkzeug (D-024). / Locking and ordering fixes.
+- Der Schutz von KeyHelps übrigen Interpretern umfasst auch `php-cgi` und `phpdbg`; scheitert `ldd` an einer ELF-Datei, entfernt `uninstall` keines der Pakete; Halt und Markierung von Hand werden unmittelbar vor dem Entfernen neu gelesen (D-025). / The protection of other interpreters fails closed.
+- Strengere Archivprüfung: erlaubte Namen, kein Name doppelt, nur Dateien, Ordner und symbolische Verknüpfungen, Ziele Teil für Teil geprüft, kein Eintrag unter einer Verknüpfung (D-026). / Stricter archive check.
+- Der Download des Originalpakets hat für curl und wget dieselbe Größen- und Zeitgrenze und liest deren Konfigurationsdateien nicht (D-027). / Same download limits for curl and wget.
+- Fehlt eine passende Modulliste, sagt `check` das als Hinweis (D-030). / Hint when no module list exists.
+- Ein abgebrochener Rückbau ist an Gerät und Inode des Ordners gebunden; Startskript und Befehl `keyhelp-php56` entfernt `uninstall` nur, wenn sie auf den Ordner verweisen (D-034). / The removal is bound to the same directory.
+- `install` entfernt Reste abgebrochener Läufe erst nach der Prüfung der Eingaben; ohne `xz-utils` und mit einem anderen Ergänzungssatz endet es mit Exit 4 vor jeder Änderung (D-035). / Leftovers are removed only after the input check.
+
+`install.sh` 1.2.0:
+
+- Strenges Leseverfahren der Freigabeliste nur mit Bash-Mitteln, gleich in `install.sh` und `werkzeuge/gemeinsam.sh`: genau ein Kopf `# generation <n>` als Dezimalzahl, feste Form der Einträge, jeder SHA-256 einmal, Version des Eintrags gleich der des Releases (Exit 3); ein unbekannter Status sperrt nur sein Release (D-012). / Strict reading of the release list.
+- Jeder installierende Lauf hält die Generation einer gültig signierten Liste vor der Statusprüfung und vor dem Installer fest, auch wenn das Release danach abgelehnt wird oder der Installer scheitert; den festgehaltenen Schlüssel gleicht es dafür vorher ab (D-003). / The generation is recorded before the status check.
+- Eigene Sperre `/run/khli-php56-install-sh.lock` über den ganzen installierenden Lauf; die Sperre des Installers nur kurz zum Schreiben, nie während der Installer läuft (D-004). / Own lock for install.sh.
+- Zustandsordner und Pfad des Schlüssels werden vor dem Start geprüft; geschrieben wird mit Gegenlesen, `sync` und `mv -T`; neuer Exit 6, wenn der Installer mit 0 endete, der Schlüssel aber nicht festgehalten werden konnte (D-005). / New exit code 6.
+- `SHA256SUMS` muss `install.sh` nennen, `INSTALL_SH_VERSION` muss zum geladenen `install.sh` passen, `INSTALL_SH_MIN` darf nicht darüber liegen (D-016). / Bootstrap metadata checked as strictly as by the tools.
+- Systempfade zuerst, beim Installieren nur sie; `BASH_ENV`, `ENV` und `CDPATH` geleert; `curl -q`, `wget --no-config`, für beide dieselbe Größen- und Zeitgrenze (D-027). / Hardened environment and downloads.
+- Das Protokoll nennt die Generation einmal; 1.1.0 und 1.1.1 schrieben „Generation 22" für Generation 2 (D-029). / Log line fixed.
+- Releases ab 0.4.18 verlangen `install.sh` ab 1.2.0. / Releases from 0.4.18 require install.sh 1.2.0.
+
+Werkzeuge, Tests, CI und Doku / tools, tests, CI and documentation:
+
+- `freigabe-eintragen.sh` 1.3.0: kein Ablaufdatum, `--gueltig-tage` und `--erneuern` entfallen (Exit 2); eine Liste ohne `.sig` oder eine `.sig` ohne Liste ergibt Exit 3, neu angelegt wird nur, wenn beide fehlen (D-011); vorhandene und neue Liste gehen durch das strenge Leseverfahren, ein Widerruf verlangt die Version des Eintrags (D-012); Sperre je Liste (Ordner `freigaben.txt.sperre`), Vergleich vor dem Ersetzen, Prüfung des Paars danach (D-013). / Release list tool hardened.
+- `gemeinsam.sh` 1.1.0 mit dem gemeinsamen Leseverfahren. `release-pruefen.sh` 1.2.0 vergleicht mit den Dateien des Commits aus `RELEASE`, prüft den Tag `v<version>` und nimmt `COMMIT=unbekannt` nur mit `--testrelease` an; es braucht dafür git und einen Klon (D-015). `release-bauen.sh` 1.2.0 setzt `INSTALL_SH_MIN=1.2.0`. / Release check against the commit.
+- `sury-echtheit-pruefen.sh` 1.1.0: fester SHA-256 von `apt.gpg`, genau ein Schlüssel, Signatur nur mit `VALIDSIG` dieses Schlüssels, neue Stufe 5 für die Sollwerte in `build/bibliotheken/bau-uwimap.sh` (D-019). / Provenance check hardened.
+- `tests/werkzeuge-test.sh` 1.3.0, `tests/veroeffentlichung-pruefen.sh` 1.2.0 (keine Prüfung der Laufzeit mehr, statt dessen das strenge Leseverfahren), `tests/ende-zu-ende.sh` 1.1.1 (`--testrelease`). / Updated tests.
+- CI: `actions/checkout` auf einen Commit gepinnt, Zeitgrenze je Job, neuer Job `syntax` mit `bash -n` und ShellCheck (Schwelle error) für alle Shell-Skripte; den Installer selbst prüft die CI nur auf Syntax. `tests/LIESMICH.md` berichtigt: die CI führt `ende-zu-ende.sh` nicht aus und `werkzeuge-test.sh` nicht täglich (D-031). / CI pinned, syntax job, test notes corrected.
+- Prüfweg vor dem Start: `mktemp` und `cd` verkettet, `SHA256SUMS` muss genau einen Eintrag für `install.sh` haben, und nur dieser wird mit `sha256sum --strict -c` geprüft; gleich in README, `docs/signatur.md` und auf der Seite des zweiten Kanals (D-014). / Verify-before-start block requires exactly one install.sh entry.
+- Doku: Signatur und zweiter Kanal sind keine zwei unabhängigen kryptographischen Faktoren (D-010); ein Widerruf hält keinen laufenden Interpreter an und wird Servern nicht gemeldet, eine Reaktionszeit ist nicht zugesagt (D-033); `SECURITY.md` setzt Kompatibilität nicht mehr mit gleicher Sicherheit gleich (D-028); Nutzungsprüfung, Modulliste und die Zusagen „ändert nichts" in `docs/betrieb.md` berichtigt (D-009, D-030, D-035); Exit 6 und neue Gründe für die übrigen Exit-Codes. / Documentation corrected.
+
+Bauanleitungen / build recipes: ein vorhandenes Ergebnis gilt nur mit passender Datei `REZEPT` (SHA-256 der Bauanleitung, Schalter, Compiler, Architektur), bestandener `sha256sum -c SHA256SUMS` und ohne ungelistete Datei, sonst Exit 3; vor jedem Bau wird der Ergebnisordner geleert; `bau-debianquelle.sh` lehnt unbekannte Schalter ab (Exit 2) (D-017). `ergaenzung-bauen.sh` nimmt `imagemagick-6-common` nur mit fester Fassung und festem SHA-256 an (D-018), `bau-uwimap.sh` nur die drei Quelldateien mit festen SHA-256 (D-019). Der Ergänzungssatz 1.1.0 bleibt unverändert. / Build results verified by recipe and checksums; inputs pinned; supplement 1.1.0 unchanged.
+
+Bewusst offen / deliberately open: der Beleg offener apt-Läufe nach einem Abbruch (D-006, Teil B; Grenze in `docs/betrieb.md`), ein Transaktionsjournal (D-008, mit F-011), ein signiertes Gesamtmanifest und der Vergleich des Startskripts mit KeyHelps Vorlage (D-020), ein getrennter Wurzelschlüssel (D-010, F-003), öffentliche Regressionstests des echten Installers (D-031), wiederholbare Bauten mit Snapshots und SBOM (D-032), ein Statushinweis zum Widerruf in der täglichen Prüfung (D-033).
+
+### Fassungen / versions
+
+| Datei | Fassung |
+|---|---|
+| `installer/khli-php56.sh` | 0.4.18 |
+| `install.sh` | 1.2.0 |
+| `werkzeuge/release-signieren.sh`, `schluessel-erzeugen.sh` | 1.0.0 |
+| `werkzeuge/gemeinsam.sh`, `sury-echtheit-pruefen.sh` | 1.1.0 |
+| `werkzeuge/release-bauen.sh`, `release-pruefen.sh` | 1.2.0 |
+| `werkzeuge/freigabe-eintragen.sh` | 1.3.0 |
+| `tests/werkzeuge-test.sh` | 1.3.0 |
+| `tests/veroeffentlichung-pruefen.sh` | 1.2.0 |
+| `tests/ende-zu-ende.sh` | 1.1.1 |
+| `build/bibliotheken/bau-debianquelle.sh` | 1.4 |
+| `build/bibliotheken/bau-imagemagick6.sh` | 1.4 |
+| `build/bibliotheken/bau-openldap-bibliotheken.sh` | 1.3 |
+| `build/bibliotheken/bau-uwimap.sh` | 1.2 |
+| `build/zusammenbau/ergaenzung-bauen.sh` | 1.3 |
+| Ergänzungssatz | 1.1.0 |
+
 ## 0.4.17 (2026-11-27)
 
 Veröffentlicht am 27.11.2026, Tag `v0.4.17` auf `c239955`, SHA-256 von `SHA256SUMS` `bd55bab80f8f46ddbe8586a01052b6d2523245c73daf3287dde13b281c1aaa0d`. Die Freigabeliste auf dem zweiten Kanal hat ab jetzt Generation und Ablaufdatum (Generation 1, gültig bis 2027-11-26). / Published on 27 November 2026; the release list on the second channel now carries a generation and an expiry date.

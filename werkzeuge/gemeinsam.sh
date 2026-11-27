@@ -70,7 +70,8 @@ ohne_cr() {
 # Strenges Leseverfahren der Freigabeliste, derselbe Text in install.sh (ab 1.2.0) und in
 # werkzeuge/gemeinsam.sh (ab 1.1.0); tests/werkzeuge-test.sh vergleicht beide. Nur Bash-Mittel, kein awk,
 # weil Debian 13 mawk hat (Drittprüfung vom 27.11.2026, D-012). Das Format der Einträge bleibt, damit
-# install.sh 1.0.0 und 1.1.x die Liste weiter lesen; ein Ablaufdatum hat die Liste nicht mehr.
+# install.sh 1.0.0 sie weiter liest und einen Widerruf beachtet. Ein Ablaufdatum hat die Liste nicht
+# mehr; install.sh 1.1.x lehnt eine Liste ohne Zeile "# gueltig-bis" deshalb ab (Exit 3), gewollt.
 liste_pruefen() (
   # $1 freigaben.txt. Gibt die Generation aus; Rückgabe 0, wenn die Liste eindeutig lesbar ist, sonst 1
   # mit dem Grund auf stderr. Verlangt: eine Datei bis 1 MiB, jede Zeile mit LF abgeschlossen, keine

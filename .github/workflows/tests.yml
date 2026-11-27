@@ -11,7 +11,7 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # täglich: das veröffentlichte Release und die Laufzeit der Freigabeliste
+    # täglich: das veröffentlichte Release und die Freigabeliste auf dem zweiten Kanal
     - cron: "17 6 * * *"
 
 permissions:

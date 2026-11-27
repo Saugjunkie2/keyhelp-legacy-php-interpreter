@@ -6,7 +6,7 @@ PHP 5.6 für KeyHelp unter Debian 13 (amd64). Ein Projekt von Retrowork.
 
 KeyHelp bietet PHP 5.6 nur bis Debian 12 an. Dieses Projekt richtet KeyHelps eigenen PHP-5.6-Interpreter für Debian 12 auf einem KeyHelp-Server mit Debian 13 ein. Er erscheint danach im Panel wie die offiziellen Interpreter, lässt sich je Domain wählen und behält die Funktionen, die er unter Debian 12 hat.
 
-> **Stand:** Release [0.4.17](https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases/tag/v0.4.17) vom 27.11.2026 mit den Korrekturen aus einer Drittprüfung und einer zweiten, unabhängigen Gegenprüfung ([CHANGELOG.md](CHANGELOG.md)); das erste öffentliche Release 0.4.15 vom 26.11.2026 ist seit dem 27.11.2026 widerrufen. Installiert wird mit dem `install.sh` aus einem Release (Befehl unten); das `install.sh` in diesem Repository enthält absichtlich keinen Schlüssel.
+> **Stand:** Aktuelles Release ist [0.4.17](https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases/tag/v0.4.17) vom 27.11.2026; das erste öffentliche Release 0.4.15 vom 26.11.2026 ist seit dem 27.11.2026 widerrufen. Die Fassung 0.4.18 mit den Korrekturen aus einer zweiten Drittprüfung vom 27.11.2026 ist in Vorbereitung; dieses Repository zeigt schon ihren Stand ([CHANGELOG.md](CHANGELOG.md)). Mit dem Erscheinen von 0.4.18 wird 0.4.17 widerrufen, und die Freigabeliste hat dann kein Ablaufdatum mehr. Installiert wird mit dem `install.sh` aus einem Release (Befehl unten); das `install.sh` in diesem Repository enthält absichtlich keinen Schlüssel.
 
 ## Wichtig vorab
 
@@ -28,7 +28,7 @@ KeyHelp bietet PHP 5.6 nur bis Debian 12 an. Dieses Projekt richtet KeyHelps eig
 - Debian 13 (amd64) mit installiertem KeyHelp; geprüft mit KeyHelp 26.2 (Build 3756)
 - Zugang als root, Internetzugang zu `github.com`, `lizenz.retrowork.de`, `repo.keyhelp.de` und den Debian-Spiegeln
 - rund 400 MB frei unter `/opt`, für ein Update rund 700 MB, dazu 200 MB unter `/var/tmp`
-- `openssl` und `curl` oder `wget` (auf KeyHelp-Servern vorhanden)
+- `openssl` und `curl` oder `wget` (auf KeyHelp-Servern vorhanden); zum Installieren dazu `flock`, `cmp`, `sync` und `timeout` aus den Grundpaketen von Debian
 
 ## Installation
 
@@ -43,17 +43,18 @@ curl -fsSL https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/release
 Dieser Befehl vertraut GitHub und der verschlüsselten Verbindung dorthin: Ein manipuliertes `install.sh` könnte jede Prüfung weglassen. Wer das nicht will, prüft `install.sh` vor dem Start mit dem Schlüssel vom zweiten Kanal. Unabhängig von GitHub ist das nur, wenn der folgende Block von der Seite des zweiten Kanals stammt (https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/), denn dieses README liegt selbst auf GitHub; dort steht derselbe Block:
 
 ```bash
-cd "$(mktemp -d)"
-basis=https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases/latest/download
+d=$(mktemp -d) && cd "$d" &&
+basis=https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases/latest/download &&
 curl -fsSLO "$basis/install.sh" && curl -fsSLO "$basis/SHA256SUMS" && curl -fsSLO "$basis/SHA256SUMS.sig" &&
 curl -fsSL -o release-ed25519.pub https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/release-ed25519.pub &&
 openssl pkey -pubin -in release-ed25519.pub -outform DER | sha256sum | grep -q '^6db970b09f586927f6f216b317c831261b95b254e29219d2a402e4c30d4a6c41 ' &&
 openssl pkeyutl -verify -pubin -inkey release-ed25519.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig &&
-sha256sum --ignore-missing -c SHA256SUMS &&
+[ "$(grep -c '  install\.sh$' SHA256SUMS)" = 1 ] &&
+grep -x '[0-9a-f]\{64\}  install\.sh' SHA256SUMS | sha256sum --strict -c - &&
 bash install.sh
 ```
 
-Jeder Schritt muss gelingen, sonst bricht die Kette ab und nichts startet: Download, Fingerabdruck des Schlüssels vom zweiten Kanal, Signatur von `SHA256SUMS` (Ausgabe `Signature Verified Successfully`), SHA-256 von `install.sh` (Ausgabe `install.sh: OK`).
+Jeder Schritt muss gelingen, sonst bricht die Kette ab und nichts startet: neuer leerer Ordner, Download, Fingerabdruck des Schlüssels vom zweiten Kanal, Signatur von `SHA256SUMS` (Ausgabe `Signature Verified Successfully`), genau ein Eintrag für `install.sh` in `SHA256SUMS` und dessen SHA-256 (Ausgabe `install.sh: OK`).
 
 Weitere Optionen zeigt `bash install.sh --hilfe`. Ein Server ohne Internet bekommt das Release mit `--nur-laden <ordner>` auf einem anderen Rechner und `--quelle <ordner>` auf dem Server; er braucht dann außerdem KeyHelps Paket als Datei, die Laufzeitpakete aus Debian 13 (schon installiert oder über einen eigenen Spiegel) und `--ohne-zweiten-kanal` ([docs/betrieb.md](docs/betrieb.md#ohne-internet)).
 
@@ -71,7 +72,7 @@ khli-php56 status     # Version, Zustand und Dienst
 khli-php56 uninstall  # vollständiger Rückbau; verweigert, solange eine der geprüften Stellen 5.6 nutzt
 ```
 
-`uninstall` erkennt die Nutzung durch KeyHelp (Domains, geplante Aufgaben, Standard-Interpreter, Pools), durch Crontabs und durch systemd-Units, nicht aber Aufrufe aus eigenen Skripten. Einzelheiten, Exit-Codes und Fehlersuche: [docs/betrieb.md](docs/betrieb.md).
+`uninstall` erkennt die Nutzung durch KeyHelp (Domains, geplante Aufgaben, Standard-Interpreter, Pools), durch Crontabs und durch systemd-Units, nicht aber Aufrufe aus eigenen Skripten; lässt sich eine dieser Stellen nicht prüfen, verweigert er ebenfalls. Einzelheiten, Exit-Codes und Fehlersuche: [docs/betrieb.md](docs/betrieb.md).
 
 ## Manipulationsschutz
 
@@ -83,11 +84,11 @@ Fingerabdruck des öffentlichen Schlüssels [`schluessel/release-ed25519.pub`](s
 SHA256:6db970b09f586927f6f216b317c831261b95b254e29219d2a402e4c30d4a6c41
 ```
 
-Derselbe Fingerabdruck und der Schlüssel stehen auf dem zweiten Kanal `https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/`, zusammen mit der signierten Liste der freigegebenen und der widerrufenen Releases. Ab `install.sh` 1.1.0 sperrt der zweite Kanal im Zweifel: Ist die Liste nicht erreichbar, falsch signiert, abgelaufen oder älter als eine schon bekannte, oder steht das Release nicht als freigegeben darin, startet nichts. Der Server hält außerdem den Schlüssel seiner ersten Installation fest und nimmt ein `install.sh` mit anderem Schlüssel nur nach einem angekündigten Wechsel an. Einzelheiten und Grenzen: [docs/signatur.md](docs/signatur.md).
+Derselbe Fingerabdruck und der Schlüssel stehen auf dem zweiten Kanal `https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/`, zusammen mit der signierten Liste der freigegebenen und der widerrufenen Releases. Ab `install.sh` 1.1.0 sperrt der zweite Kanal im Zweifel: Ist die Liste nicht erreichbar, falsch signiert oder älter als eine schon bekannte, oder steht das Release nicht als freigegeben darin, startet nichts. Ab `install.sh` 1.2.0 muss die Liste außerdem eindeutig lesbar sein, sie hat kein Ablaufdatum mehr, und jeder installierende Lauf hält ihre Generation fest, auch wenn er das Release danach ablehnt. Der Server hält außerdem den Schlüssel seiner ersten Installation fest und nimmt ein `install.sh` mit anderem Schlüssel nur nach einem angekündigten Wechsel an. Releases und Liste tragen denselben Schlüssel: Der zweite Kanal liegt unabhängig von GitHub, ist aber kein zweiter, unabhängiger kryptographischer Faktor. Einzelheiten und Grenzen: [docs/signatur.md](docs/signatur.md).
 
 ## Was geprüft ist
 
-Stand: Fassung 0.4.17. Ergänzungssatz 1.1.0 und KeyHelps Paket sind seit Release 0.4.15 unverändert; Funktionsvergleich, Einsatz unter KeyHelp und Loader gelten deshalb weiter. Installer, `install.sh` und Werkzeuge sind mit 0.4.17 geprüft.
+Die Zahlen gelten für Release 0.4.17 (Installer 0.4.17, `install.sh` 1.1.1). Die Tests der Fassung 0.4.18 laufen; ihre Zahlen stehen hier mit dem Release. Ergänzungssatz 1.1.0 und KeyHelps Paket sind seit Release 0.4.15 unverändert; Funktionsvergleich, Einsatz unter KeyHelp und Loader gelten deshalb weiter.
 
 | Prüfung | Ergebnis | Wie geprüft |
 |---|---|---|
@@ -95,11 +96,11 @@ Stand: Fassung 0.4.17. Ergänzungssatz 1.1.0 und KeyHelps Paket sind seit Releas
 | Installer 0.4.17: Installation, Update, Rückbau, Fehler und Abbrüche in 78 Fällen | alle wie erwartet; nach jedem Rückbau gleicher Paketstand wie vorher | in einer minimalen Debian-13-Umgebung (Chroot) |
 | Einsatz unter KeyHelp | 5.6 im Panel wählbar, KeyHelp legt Pool und VHost an und startet den Dienst; Websites, Neustart, KeyHelps Wartungsjobs; Update mit unter einer Sekunde Ausfall (gemessen mit Installer 0.4.14) | auf dem Testserver; Sichtprüfung im Panel durch Retrowork |
 | ionCube- und SourceGuardian-Loader | laden und arbeiten wie unter Debian 12, auch mit einer 2010 für PHP 5 verschlüsselten Anwendungsdatei | in Chroots und auf dem Testserver |
-| `install.sh` 1.1.1 und die Werkzeuge für Releases | Signatur, Prüfsummen, Freigabeliste mit Generation und Ablaufdatum, Widerruf, Schlüsselwechsel, festgehaltener Schlüssel, ältere Releases und Start des Installers in 149 Fällen wie erwartet; ein signiertes Test-Release mit Installer 0.4.17 über sein `install.sh` als Update eingespielt, im leichten und im vollen Zweig, danach `check` und die Website in Ordnung; der Prüfweg vor dem Start wörtlich mit zwei Gegenproben; das Release 0.4.15 mit dem Befehl aus diesem README von GitHub eingespielt, Signatur und Freigabeliste gültig | unter Windows (Git Bash) und als root in einer Debian-13-Chroot; Ende-zu-Ende auf dem Testserver ([tests/](tests/)) |
+| `install.sh` 1.1.1 und die Werkzeuge für Releases | Signatur, Prüfsummen, Freigabeliste mit Generation und dem Ablaufdatum, das sie bis `install.sh` 1.1.1 hatte, Widerruf, Schlüsselwechsel, festgehaltener Schlüssel, ältere Releases und Start des Installers in 149 Fällen wie erwartet; ein signiertes Test-Release mit Installer 0.4.17 über sein `install.sh` als Update eingespielt, im leichten und im vollen Zweig, danach `check` und die Website in Ordnung; der Prüfweg vor dem Start wörtlich mit zwei Gegenproben; das Release 0.4.15 mit dem Befehl aus diesem README von GitHub eingespielt, Signatur und Freigabeliste gültig | unter Windows (Git Bash) und als root in einer Debian-13-Chroot; Ende-zu-Ende auf dem Testserver ([tests/](tests/)) |
 
-Die öffentliche CI (`.github/workflows/tests.yml`) führt die Tests von `install.sh` und den Werkzeugen unter Ubuntu und als root unter Debian 13 aus, prüft die Herkunft des Quellpakets uw-imap und täglich das veröffentlichte Release mit dem zweiten Kanal. Die Funktions- und Installertests laufen bisher auf einem Testserver von Retrowork; ihre Ergebnisse stehen hier, die Tests selbst noch nicht.
+Die öffentliche CI (`.github/workflows/tests.yml`) führt bei jedem Push und Pull Request die Tests von `install.sh` und den Werkzeugen unter Ubuntu und als root unter Debian 13 aus, prüft die Herkunft des Quellpakets uw-imap und alle Shell-Skripte mit `bash -n` und ShellCheck (Schwelle error); täglich prüft sie das veröffentlichte Release mit dem zweiten Kanal. Den Installer selbst prüft die CI nur auf Syntax; `tests/werkzeuge-test.sh` startet eine Attrappe. Die Funktions- und Installertests laufen bisher auf einem Testserver von Retrowork; ihre Ergebnisse stehen hier, die Tests selbst noch nicht.
 
-Nicht geprüft: ein Selbst-Update von KeyHelp auf eine neue Hauptversion; ob KeyHelps `php-update` den ausgeschalteten Schalter beachtet (nur wichtig, falls KeyHelp für Debian 13 je ein 5.6-Paket anböte); der Einsatz auf vielen verschiedenen Servern. Eine statische Drittprüfung vom 26.11.2026 nannte 25 Punkte; was daraus folgt, steht im [CHANGELOG.md](CHANGELOG.md).
+Nicht geprüft: ein Selbst-Update von KeyHelp auf eine neue Hauptversion; ob KeyHelps `php-update` den ausgeschalteten Schalter beachtet (nur wichtig, falls KeyHelp für Debian 13 je ein 5.6-Paket anböte); der Einsatz auf vielen verschiedenen Servern. Eine statische Drittprüfung vom 26.11.2026 nannte 25 Punkte, eine zweite vom 27.11.2026 nannte 35; was daraus folgt, steht im [CHANGELOG.md](CHANGELOG.md).
 
 ## Bekannte Grenzen
 

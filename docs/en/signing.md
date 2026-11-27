@@ -1,6 +1,6 @@
 # Signatures and tamper protection
 
-Applies to `install.sh` 1.1.0 and the tools 1.1.0 in `werkzeuge/`. [Deutsche Fassung](../signatur.md)
+Applies to version 0.4.18 (being prepared): `install.sh` 1.2.0 and the tools in `werkzeuge/` (`freigabe-eintragen.sh` 1.3.0, `release-pruefen.sh` and `release-bauen.sh` 1.2.0). What applies to older versions of `install.sh` is described with the second channel. [Deutsche Fassung](../signatur.md)
 
 Goal: anyone installing this project can verify that a release comes from Retrowork and has not been modified. This is done with signatures, not with an encrypted license check; the code stays readable.
 
@@ -20,21 +20,29 @@ Every file that reaches the server is therefore either signed itself or bound by
 A manipulated `install.sh` can skip every check and print any fingerprint. The signatures therefore only protect from the moment a genuine `install.sh` runs. Running the README command as a pipe means trusting GitHub and the encrypted connection to it. If you do not want that, verify `install.sh` before starting it, with the key from the second channel. This is independent of GitHub only if you take the block from the second channel's page (https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/); this file itself is on GitHub, and an attacker with access to it could change the address and the fingerprint here as well:
 
 ```bash
-cd "$(mktemp -d)"
-basis=https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases/latest/download
+d=$(mktemp -d) && cd "$d" &&
+basis=https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases/latest/download &&
 curl -fsSLO "$basis/install.sh" && curl -fsSLO "$basis/SHA256SUMS" && curl -fsSLO "$basis/SHA256SUMS.sig" &&
 curl -fsSL -o release-ed25519.pub https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/release-ed25519.pub &&
 openssl pkey -pubin -in release-ed25519.pub -outform DER | sha256sum | grep -q '^6db970b09f586927f6f216b317c831261b95b254e29219d2a402e4c30d4a6c41 ' &&
 openssl pkeyutl -verify -pubin -inkey release-ed25519.pub -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig &&
-sha256sum --ignore-missing -c SHA256SUMS &&
+[ "$(grep -c '  install\.sh$' SHA256SUMS)" = 1 ] &&
+grep -x '[0-9a-f]\{64\}  install\.sh' SHA256SUMS | sha256sum --strict -c - &&
 bash install.sh
 ```
 
-The steps: in a new empty directory, download the three release files from GitHub and the key from the second channel; the key must have the fingerprint `6db970b09f586927f6f216b317c831261b95b254e29219d2a402e4c30d4a6c41` (README, second channel); `SHA256SUMS` must carry a valid signature by it (output `Signature Verified Successfully`), and `install.sh` must have the SHA-256 listed in `SHA256SUMS` (output `install.sh: OK`). If a step fails, the chain stops and `install.sh` does not start.
+The steps: create a new empty directory and change into it (if that fails, the chain downloads nothing); download the three release files from GitHub and the key from the second channel; the key must have the fingerprint `6db970b09f586927f6f216b317c831261b95b254e29219d2a402e4c30d4a6c41` (README, second channel); `SHA256SUMS` must carry a valid signature by it (output `Signature Verified Successfully`); `SHA256SUMS` must have exactly one entry for `install.sh`, and `install.sh` must have exactly this SHA-256 (output `install.sh: OK`). A manifest without an entry for `install.sh`, with two entries or with an entry in another form starts nothing. If a step fails, the chain stops and `install.sh` does not start.
 
-`tests/veroeffentlichung-pruefen.sh` checks the published release the same way, but with the key from this repository; it compares the key on the second channel with it and verifies the signature of the release list. The public CI runs it daily.
+`tests/veroeffentlichung-pruefen.sh` checks the published release in the same way, but with the key from this repository: the signature of `SHA256SUMS` and the SHA-256 of `install.sh` against exactly the entry `install.sh` (if it is missing or listed twice, the comparison fails). It compares the key on the second channel with it, verifies the signature of the release list and reads the list with the same strict reading procedure as `install.sh` 1.2.0 and later. The public CI runs it daily.
 
-After a successful installation or update through `install.sh`, the server pins the key (`/var/lib/khli-php56/release-ed25519.pub`); not with `--nur-pruefen` and not after a failure, and `khli-php56 uninstall` removes it together with the state. A later `install.sh` with a different key starts the installer only with `--neuer-schluessel`. This does not help against a manipulated script, but it does against a mix-up, for example with a fork; and the planned automatic updates verify against this key.
+What the server records, from `install.sh` 1.2.0:
+
+- the generation of the release list (`/var/lib/khli-php56/freigaben-generation`): in every installing run, as soon as the list is validly signed, unambiguously readable and not older than the stored one, before the status check and before the installer starts. It therefore stays recorded even if the release is then refused as revoked, unlisted or older, or the installer fails. The generation only rises. Not with `--nur-pruefen`, `--nur-laden` and `--ohne-zweiten-kanal`.
+- the release key (`/var/lib/khli-php56/release-ed25519.pub`): only after exit code 0 of the installer, not with `--nur-pruefen` and not after a failure. If recording it fails, `install.sh` exits with code 6: installed, but the key is not recorded; the next run catches up.
+
+Before starting, `install.sh` checks that `/var/lib/khli-php56` is a writable directory owned by root and not a link (if it is missing, it creates it with mode 0700; otherwise exit 4) and that the key path holds a regular file or nothing (otherwise exit 3); it compares the pinned key before the second channel, so that only a list with the permitted key leaves a generation behind. The lock `/run/khli-php56-install-sh.lock` prevents two runs of `install.sh` at the same time (exit 1). `install.sh` takes the installer's lock `/run/khli-php56.lock` only briefly for writing, never while the installer runs: before the start to record the generation (if it is held, exit 1, nothing installed) and afterwards to record the key (it waits up to 600 seconds for that). Writing goes through a unique temporary file, with read-back and `sync`.
+
+`khli-php56 uninstall` removes key and generation together with the state. A later `install.sh` with a different key starts the installer only with `--neuer-schluessel`. This does not help against a manipulated script, but it does against a mix-up, for example with a fork; and the planned automatic updates verify against this key.
 
 ## What install.sh verifies
 
@@ -43,18 +51,21 @@ After a successful installation or update through `install.sh`, the server pins 
 | the embedded key is an Ed25519 key | exit 3; without a key (state from the repository) exit 4 |
 | after `--` only `--neu-aufbauen`, `--trotz-fremdem-ordner` and `--original <file>` for the installer | exit 2 |
 | `SHA256SUMS.sig` has 64 bytes and is a valid signature over `SHA256SUMS` | exit 3, nothing changed |
-| every line of `SHA256SUMS` has the form `<sha256>  <file>`, file names without paths, none twice, at most 20 | exit 3 |
+| every line of `SHA256SUMS` has the form `<sha256>  <file>`, file names without paths, none twice, at most 20; `SHA256SUMS` lists `RELEASE`, the installer, the supplement and from 1.2.0 also `install.sh` | exit 3 |
 | every file has the SHA-256 from `SHA256SUMS` | exit 3 |
 | `RELEASE`: all eleven fields exactly once and in a fixed format; product, system, version; with `--version` the same version | exit 3 |
-| `RELEASE` matches the installer: version, original package with SHA-256, name and SHA-256 of the supplement | exit 3 |
+| `RELEASE` matches the installer: version, original package with SHA-256, name and SHA-256 of the supplement; from 1.2.0 `INSTALL_SH_VERSION` is the version of the downloaded `install.sh`, and `INSTALL_SH_MIN` is not above it | exit 3 |
 | the release does not require a newer `install.sh` (`INSTALL_SH_MIN`) | exit 4 |
-| the second channel: list reachable, validly signed, with generation and expiry date, not expired, not older than the list the server already knew, and the release listed as `gueltig` (valid) | exit 5, with a wrong signature or missing generation exit 3 |
-| when installing: the server does not pin a different key (otherwise only with `--neuer-schluessel`) | exit 3 |
+| when installing: no other run of `install.sh` (lock `/run/khli-php56-install-sh.lock`) | exit 1 |
+| when installing: `/var/lib/khli-php56` is a writable directory owned by root or can be created; the key path holds a regular file or nothing | exit 4; exit 3 for the key path |
+| when installing, before the second channel: the server does not pin a different key (otherwise only with `--neuer-schluessel`), and the pinned one is readable | exit 3 |
+| the second channel: list reachable, validly signed, unambiguously readable, not older than the list the server already knew; when installing, its generation can be recorded under the installer's lock; the release is listed with its version as `gueltig` (valid) | unreachable, older list, release revoked, unlisted or with an unknown status: exit 5; wrong signature, not unambiguously readable, different version: exit 3; installer's lock held: exit 1; generation cannot be recorded: exit 4 |
 | the release is not older than the installed version (otherwise only with `--aelter-erlauben`; from installer 0.4.17 the installer checks this again under its lock) | exit 5 |
+| after exit code 0 of the installer: the key is recorded | exit 6 |
 
 For the newest release, `install.sh` downloads all further files under the release's fixed name `v<version>` after checking `RELEASE`, so that a new release appearing at the same time mixes nothing.
 
-Without installing and without root, `bash install.sh --nur-pruefen` performs the same checks. With a clone of this repository, `bash werkzeuge/release-pruefen.sh <dir>` additionally verifies that `install.sh` and `khli-php56.sh` in the release are exactly the files in the repository and that the commit from `RELEASE` exists here.
+Without installing and without root, `bash install.sh --nur-pruefen` performs the same checks except the steps that only run when installing, and writes nothing. With a clone of this repository (not shallow; a ZIP from GitHub is not enough), `bash werkzeuge/release-pruefen.sh <dir>` additionally verifies that `install.sh` (with the key embedded) and `khli-php56.sh` in the release are exactly the files of the commit named in `RELEASE`, and that the tag `v<version>`, if it exists in the clone, points to this commit. Without git or without a clone it exits with code 4. It accepts a release with `COMMIT=unbekannt` (unknown) only with `--testrelease` and then compares it with the working tree; this is meant for test releases only.
 
 ## Second channel
 
@@ -63,47 +74,49 @@ Address: `https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/`, independ
 | File | Content |
 |---|---|
 | `release-ed25519.pub` | the public key, to compare with the fingerprint |
-| `freigaben.txt` | a header with `# generation <n>` and `# gueltig-bis <YYYY-MM-DD>` (valid until), then one line per release: `<version> <sha256 of SHA256SUMS> <gueltig\|widerrufen> <date> [reason]` (`gueltig` = valid, `widerrufen` = revoked) |
+| `freigaben.txt` | a header with `# generation <n>`, then one line per release: `<version> <sha256 of SHA256SUMS> <gueltig\|widerrufen> <date> [reason]` (`gueltig` = valid, `widerrufen` = revoked); from 0.4.18 there is no expiry date, and a line `# gueltig-bis` (valid until) in older lists is a comment |
 | `freigaben.txt.sig` | Ed25519 signature over `freigaben.txt`, with the same key |
 | `index.html` | a page for visitors with fingerprint and verification commands |
 
-`install.sh` downloads `freigaben.txt` and its signature before every installation. From 1.1.0 it blocks when in doubt:
+`install.sh` downloads `freigaben.txt` and its signature before every installation. From 1.2.0 it reads the list strictly, with Bash means only: a file of at most 1 MiB, every line terminated by LF, no NUL characters; exactly one header `# generation <n>` with a decimal number without leading zero and at most nine digits, and every comment line in which the word `generation` follows the `#` counts as this header; other comment lines are skipped; every entry in the fixed form with single spaces, with a date that exists and a reason of at most 200 characters from `A-Z a-z 0-9 . , : ; ( ) / + _ -`; every SHA-256 at most once. `werkzeuge/freigabe-eintragen.sh` and `tests/veroeffentlichung-pruefen.sh` use the same reading procedure. From 1.1.0 `install.sh` blocks when in doubt:
 
 | Case | Behaviour |
 |---|---|
-| release listed as `gueltig`, list validly signed and not expired | continue |
+| release listed as `gueltig`, list validly signed and unambiguously readable | continue |
 | release listed as `widerrufen` | abort, exit 5, with the reason; only `--ohne-zweiten-kanal` skips the whole query and with it the revocation |
-| release not in the list, unknown status | abort, exit 5 |
-| list expired (`gueltig-bis` before today) | abort, exit 5 |
+| release not in the list | abort, exit 5 |
+| unknown status | abort, exit 5, only for this release; other releases of the same list stay installable |
+| the entry names a different version than the release | abort, exit 3 |
 | list with a lower generation than the server already knew (`/var/lib/khli-php56/freigaben-generation`) | abort, exit 5: an older list could hide a revocation |
-| list without generation or expiry date, invalid signature | abort, exit 3 |
+| invalid signature; list not unambiguously readable, for example without or with two `generation` headers (the reason is in the line before) | abort, exit 3 |
 | list unreachable | abort, exit 5 |
-| `--ohne-zweiten-kanal` | warning, continue; approval and revocation stay unchecked |
+| `--ohne-zweiten-kanal` | warning, continue; approval and revocation stay unchecked, and no generation is recorded |
 
-The `install.sh` 1.0.0 from release 0.4.15 only warns in these cases and starts anyway; calling it directly bypasses this block. It does honour a revocation, though. Releases from 0.4.17 require `install.sh` 1.1.0 or later.
+Older versions of `install.sh`: the `install.sh` 1.0.0 from release 0.4.15 only warns in these cases and starts anyway; calling it directly bypasses this block. It does honour a revocation, though. `install.sh` 1.1.0 and 1.1.1 (release 0.4.17) require a line `# gueltig-bis` and refuse a list without it with exit code 3 ("die Freigabeliste nennt keine Generation oder kein Ablaufdatum"); as soon as the list without this line appears (with 0.4.18), the `install.sh` from 0.4.17 no longer starts anything, except with `--ohne-zweiten-kanal`. Servers with 0.4.17 update with the command from the README, which downloads the newest `install.sh`; the pinned key and generation stay valid. Releases from 0.4.17 require `install.sh` 1.1.0 or later, releases from 0.4.18 require 1.2.0 or later.
 
 ## What the protection does not cover
 
 - A manipulated `install.sh` can display anything; only the verification before starting it, above, protects against that.
-- The generation only protects servers that already knew a newer list. A new server, one after `uninstall` and one on which only `--nur-pruefen` ran accept an older, validly signed list as long as it has not expired. Whoever controls the answers of the second channel could thus hide a revocation from such servers until the older list expires. The validity is 365 days unless specified otherwise; a shorter one (`--gueltig-tage <n>`) narrows this window and requires renewing more often.
-- Releases and the release list carry the same key. If it is compromised, this procedure cannot block it retroactively; a separate root key kept offline that authorizes and revokes release keys is planned for a later version. Until then the protection lies in keeping the private key safe.
+- The generation only protects servers that already knew a newer list. From `install.sh` 1.2.0 every installing run records it, also after a refusal or a failed installer. Not covered are a new server, one after `uninstall` and runs only with `--nur-pruefen`, `--nur-laden` or `--ohne-zweiten-kanal`: they accept an older, validly signed list. Whoever controls the answers of the second channel could thus hide a revocation from such servers. Since the list no longer has an expiry date (from 0.4.18), this window is not limited in time. Retrowork decided this deliberately, so that the list does not have to be renewed regularly and a list not renewed in time does not block any installation. The protection then lies in the generation on servers that knew a newer list, in the key without which no list can be made, and in the fact that `install.sh` without options takes the newest release: an attacker can thus at most get an older, genuinely signed release installed.
+- Releases and the release list carry the same key. The second channel is hosted independently of GitHub, but it is not an independent cryptographic factor: whoever has the private key can sign releases and the release list at the same time. If it is compromised, this procedure cannot block it retroactively; a separate root key kept offline that authorizes and revokes release keys is planned for a later version. Until then the protection lies in keeping the private key safe.
 - A signature says who published a release, not that it is free of bugs. PHP 5.6 itself has known, unfixed vulnerabilities ([SECURITY.md](../../SECURITY.md)).
+- A revocation does not stop an installed interpreter and is not reported to the server; it only takes effect at the next run of `install.sh`. The daily check `khli-php56 check` does not query the second channel. There is no committed response time for revocations and fixes ([SECURITY.md](../../SECURITY.md)).
 - So far a server only verifies during a run of `install.sh`. The planned automatic updates will verify against the pinned key, and the daily check is to compare the installed files with a signed manifest.
 
 ## Release procedure
 
 For the project maintainers; only steps 4 and 6 need the private key.
 
-1. Tests: the public CI (`.github/workflows/tests.yml`: `tests/werkzeuge-test.sh` on Ubuntu and as root in Debian 13, `werkzeuge/sury-echtheit-pruefen.sh`); on a test server `bash tests/ende-zu-ende.sh --testserver <supplement> --voll`. If the installer or the supplement changes, additionally the functional and installer tests from [building.md](building.md).
+1. Tests: the public CI (`.github/workflows/tests.yml`: `bash -n` and ShellCheck for all shell scripts, `tests/werkzeuge-test.sh` on Ubuntu and as root in Debian 13, `werkzeuge/sury-echtheit-pruefen.sh`); on a test server `bash tests/ende-zu-ende.sh --testserver <supplement> --voll`. If the installer or the supplement changes, additionally the functional and installer tests from [building.md](building.md).
 2. Commit and push to `main`; the working tree is clean.
 3. `bash werkzeuge/release-bauen.sh <supplement.tar.xz>` produces `dist/v<version>/` without a signature. It checks the supplement against the installer and embeds the key from `schluessel/release-ed25519.pub` in `install.sh`.
 4. `bash werkzeuge/release-signieren.sh dist/v<version> <private-key>` signs `SHA256SUMS` and immediately verifies the signature against the key in the release.
-5. `bash werkzeuge/release-pruefen.sh dist/v<version>` verifies everything independently.
-6. `bash werkzeuge/freigabe-eintragen.sh <freigaben.txt> dist/v<version> <private-key>` adds the release as valid, raises the generation and sets the expiry date (default 365 days, `--gueltig-tage <n>`). Upload `freigaben.txt` and `freigaben.txt.sig` together to the second channel, in binary mode; between the two uploads `install.sh` briefly refuses the list. **Only then** step 7, otherwise `install.sh` refuses the new release because it is not in the list.
-7. GitHub release with the tag `v<version>` and exactly the files from `dist/v<version>/`, for example `gh release create v0.4.17 dist/v0.4.17/* --title "0.4.17" --notes-file <notes>`.
+5. `bash werkzeuge/release-pruefen.sh dist/v<version>` verifies everything independently, also against the commit from `RELEASE`.
+6. `bash werkzeuge/freigabe-eintragen.sh <freigaben.txt> dist/v<version> <private-key>` adds the release as valid and raises the generation; it sets no expiry date (the options `--gueltig-tage` and `--erneuern` no longer exist from 1.3.0), and a line `# gueltig-bis` of the previous list is dropped with a notice. It verifies the existing list with the previous key and the strict reading procedure and aborts if only `freigaben.txt` or only `freigaben.txt.sig` exists (exit 3); a new list is only created if both are missing. Only one run per list: the lock is the directory `freigaben.txt.sperre` (exit 1 if it already exists; if it is left behind after a crash, remove it by hand after checking). If the list changed while the tool was running, it writes nothing (exit 3); after writing it verifies list and signature again. Upload `freigaben.txt` and `freigaben.txt.sig` together to the second channel, in binary mode; between replacing the two files `install.sh` briefly refuses the list. **Only then** step 7, otherwise `install.sh` refuses the new release because it is not in the list.
+7. GitHub release with the tag `v<version>` and exactly the files from `dist/v<version>/`, for example `gh release create v0.4.18 dist/v0.4.18/* --title "0.4.18" --notes-file <notes>`.
 8. Verify: `bash tests/veroeffentlichung-pruefen.sh`.
 
-Renewing: before the expiry date at the latest, `bash werkzeuge/freigabe-eintragen.sh --erneuern <freigaben.txt> <private-key>` and upload both files; the daily CI reports a list that expires in less than 30 days. Revoking: `bash werkzeuge/freigabe-eintragen.sh <freigaben.txt> <release-dir> <private-key> widerrufen "<reason>"`, then upload and add a note to the GitHub release.
+There is no renewing of the list any more; a new version is only created with an entry, valid or revoked. The first list without a line `# gueltig-bis` appears with 0.4.18; because the until then newest `install.sh` 1.1.1 refuses it, the GitHub release follows immediately after the upload. Revoking: `bash werkzeuge/freigabe-eintragen.sh <freigaben.txt> <release-dir> <private-key> widerrufen "<reason>"`, then upload and add a note to the GitHub release.
 
 ## Creating the key
 
