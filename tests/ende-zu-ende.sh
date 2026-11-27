@@ -1,5 +1,7 @@
 #!/bin/bash
-# ende-zu-ende.sh - Version 1.1.0
+# ende-zu-ende.sh - Version 1.1.1
+# 1.1.1: das Wegwerf-Release ist ohne git gebaut (COMMIT=unbekannt); release-pruefen.sh ab 1.2.0 prüft es
+#        nur mit --testrelease (Drittprüfung vom 27.11.2026, D-015)
 # 1.1.0: für install.sh 1.1.0 (Drittprüfung vom 26.11.2026, F-020): der festgehaltene Schlüssel und die
 #        Generation der Freigabeliste des Servers werden vorher gesichert und am Ende wiederhergestellt,
 #        damit der Wegwerf-Schlüssel nicht auf dem Testserver bleibt; geprüft wird, dass install.sh den
@@ -64,7 +66,7 @@ bedingung() {
   else fehl=$((fehl + 1)); printf 'FEHL %-4s nicht erfüllt: %s\n' "$name" "$*"; fi
 }
 
-printf 'ende-zu-ende 1.1.0, %s, Debian %s, KeyHelp-Server, installiert: %s\n' "$(openssl version | cut -d' ' -f1-2)" \
+printf 'ende-zu-ende 1.1.1, %s, Debian %s, KeyHelp-Server, installiert: %s\n' "$(openssl version | cut -d' ' -f1-2)" \
   "$(cat /etc/debian_version)" "$(sed -n 's/^KHLI_VERSION=//p' /var/lib/khli-php56/zustand.env | tail -n 1)"
 printf 'Ergänzungssatz %s, SHA-256 %s\n' "$(basename -- "$erg")" "$(sha256 "$erg")"
 printf 'festgehaltener Schlüssel vorher: %s\n' "$([ -f "$t/pin-vorher" ] && echo "SHA256:$(schluessel_fingerabdruck "$t/pin-vorher")" || echo keiner)"
@@ -78,7 +80,7 @@ schritt E01 0 bash "$wurzel/werkzeuge/release-bauen.sh" --ohne-git --schluessel 
 printf '%s\n' "$PW" > "$t/pw"
 schritt E02 0 bash -c 'bash "$1" "$2" "$3" < "$4"' _ "$wurzel/werkzeuge/release-signieren.sh" "$t/release" "$t/test.key" "$t/pw"
 rm -f "$t/pw"
-schritt E03 0 bash "$wurzel/werkzeuge/release-pruefen.sh" "$t/release" "$t/test.pub"
+schritt E03 0 bash "$wurzel/werkzeuge/release-pruefen.sh" --testrelease "$t/release" "$t/test.pub"
 # ein schon festgehaltener echter Schlüssel ist anders als der Wegwerf-Schlüssel: dann --neuer-schluessel
 neu=()
 [ -f "$t/pin-vorher" ] && neu=(--neuer-schluessel)

@@ -1,5 +1,5 @@
 #!/bin/bash
-# install.sh - Version 1.1.1
+# install.sh - Version 1.2.0
 # keyhelp-legacy-php-interpreter: PHP 5.6 für KeyHelp unter Debian 13 (amd64)
 # https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter
 # Copyright 2026 Retrowork. Lizenz: Apache License 2.0, siehe LICENSE und NOTICE.
@@ -21,6 +21,22 @@
 # schluessel/release-ed25519.pub ein. Im Repository steht hier ein leerer Platzhalter; installiert
 # wird nur mit dem install.sh aus einem Release.
 #
+# 1.2.0: Befunde der Drittprüfung vom 27.11.2026 und Entscheidung des Betreibers vom 27.11.2026: die
+#        Freigabeliste hat kein Ablaufdatum mehr, eine Zeile "# gueltig-bis" älterer Listen gilt als
+#        Kommentar; die Liste wird streng gelesen, nur mit Bash-Mitteln: genau ein Kopf
+#        "# generation <n>" als Dezimalzahl ohne führende Null, feste Form der Einträge, jeder SHA-256 nur
+#        einmal, die Version des Eintrags ist die des Releases, ein unbekannter Status sperrt nur sein
+#        Release (D-012); jeder installierende Lauf hält die Generation einer gültig signierten Liste vor
+#        der Statusprüfung und vor dem Installer fest, auch wenn das Release danach abgelehnt wird oder der
+#        Installer scheitert; den festgehaltenen Schlüssel gleicht er dafür vor dem zweiten Kanal ab
+#        (D-003); eigene Sperre /run/khli-php56-install-sh.lock über den ganzen installierenden Lauf, die
+#        Sperre des Installers nur kurz zum Schreiben, eindeutige temporäre Dateien (D-004);
+#        Zustandsordner und Zielpfad des Schlüssels werden vor dem Start geprüft, geschrieben wird mit
+#        Gegenlesen, sync und mv -T, und ein nicht festgehaltener Schlüssel nach Exit 0 des Installers
+#        ergibt Exit 6 (D-005); SHA256SUMS muss install.sh nennen, INSTALL_SH_VERSION muss zum install.sh
+#        des Releases passen, INSTALL_SH_MIN darf nicht darüber liegen (D-016); Systempfade zuerst, beim
+#        Installieren nur sie, BASH_ENV, ENV und CDPATH geleert, curl -q, wget --no-config, für curl und
+#        wget dieselbe Größen- und Zeitgrenze (D-027); das Protokoll nennt die Generation einmal (D-029)
 # 1.1.1: Befunde der unabhängigen Gegenprüfung vom 26.11.2026: ein unlesbarer festgehaltener Schlüssel
 #        endet mit Meldung und Exit 3 statt still (mit --neuer-schluessel ersetzt), eine unlesbare
 #        Generation mit Exit 5; Schlüssel und Generation werden über eine temporäre Datei geschrieben und
@@ -36,9 +52,13 @@
 set -euo pipefail
 umask 077
 export LC_ALL=C.UTF-8
-PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
+# ab 1.2.0 die Systempfade vor dem geerbten Pfad, beim Installieren nur sie; keine Startdateien für die
+# Shells, die dieses Skript startet (D-027)
+unset BASH_ENV ENV CDPATH
+SYSTEMPFAD=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PATH=$SYSTEMPFAD${PATH:+:$PATH}
 
-INSTALL_SH_VERSION=1.1.1
+INSTALL_SH_VERSION=1.2.0
 PRODUKT=keyhelp-legacy-php-interpreter
 SYSTEM=debian13-amd64
 RELEASES=https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases
@@ -46,6 +66,9 @@ ZWEITER_KANAL=https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter
 ZUSTAND_ORDNER=/var/lib/khli-php56
 ZUSTAND_DATEI=$ZUSTAND_ORDNER/zustand.env
 PROTOKOLL_ORDNER=/var/log/khli-php56
+# ab 1.2.0 eine eigene Sperre; die des Installers nimmt install.sh nur kurz zum Schreiben (D-004)
+SPERRE_INSTALL_SH=/run/khli-php56-install-sh.lock
+SPERRE_INSTALLER=/run/khli-php56.lock
 MAX_DATEIEN=20
 MAX_BYTES=268435456
 MAX_LISTE=1048576
@@ -82,35 +105,50 @@ Ohne Optionen: install, wenn PHP 5.6 von diesem Projekt noch nicht eingerichtet 
 Nach -- sind nur diese Optionen für den Installer erlaubt: --neu-aufbauen, --trotz-fremdem-ordner,
 --original <datei>. Danach: khli-php56 check, khli-php56 status, khli-php56 uninstall.
 
-Exit: 0 Erfolg, 1 Fehler (etwa ein Download), 2 falscher Aufruf, 3 Signatur oder Prüfsumme falsch,
-4 Voraussetzung fehlt, 5 zum Schutz abgelehnt (Freigabe fehlt oder widerrufen, älteres Release);
-nach dem Start des Installers dessen Exit-Code.
+Exit: 0 Erfolg, 1 Fehler (etwa ein Download) oder ein anderer Lauf ist aktiv, 2 falscher Aufruf,
+3 Signatur, Prüfsumme oder Freigabeliste falsch, 4 Voraussetzung fehlt, 5 zum Schutz abgelehnt
+(Freigabe fehlt oder widerrufen, ältere Freigabeliste, älteres Release); nach dem Start des
+Installers dessen Exit-Code, aber 6, wenn er mit 0 endete und install.sh den Schlüssel nicht
+festhalten konnte (Ursache unter /var/lib/khli-php56 beheben, der nächste Lauf holt das nach).
 TEXT
+}
+
+begrenzt_laden() {
+  # ab 1.2.0 (D-027): $1 Höchstgröße in Bytes, danach der Befehl zum Laden. Für curl und wget dieselbe
+  # Grenze: ulimit -f (bash zählt Blöcke zu 1024 Byte; wer mehr schreibt, endet mit SIGXFSZ) und
+  # höchstens 900 Sekunden (timeout, im Vordergrund, damit Strg+C den Download erreicht). Scheitert
+  # ulimit, gilt schon eine kleinere Grenze oder das System kennt sie nicht (Git Bash); dann bleiben
+  # curl --max-filesize und die Prüfung der Größe in holen
+  local max=$1
+  shift
+  (
+    ulimit -f $(( (max + 1023) / 1024 + 1 )) 2> /dev/null || true
+    exec timeout --foreground 900 "$@"
+  )
 }
 
 holen() {
   # $1 Basis (Ordner oder https-Adresse), $2 Dateiname, $3 Ziel, $4 Höchstgröße in Bytes,
   # $5 "leise": Fehlermeldungen von curl und wget unterdrücken
   local basis=$1 name=$2 ziel=$3 max=$4 leise=${5:-}
+  local laden=()
   rm -f -- "$ziel"
   case "$basis" in
     https://*)
+      # ab 1.2.0 lesen curl und wget keine Konfigurationsdateien (curl -q als erstes Argument, wget
+      # --no-config) und laden mit derselben Grenze (D-027)
       if command -v curl > /dev/null; then
-        if [ "$leise" = leise ]; then
-          curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 900 \
-            --max-filesize "$max" -o "$ziel" "$basis/$name" 2> /dev/null || return 1
-        else
-          curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 900 \
-            --max-filesize "$max" -o "$ziel" "$basis/$name" || return 1
-        fi
+        laden=(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 900
+          --max-filesize "$max" -o "$ziel" "$basis/$name")
       elif command -v wget > /dev/null; then
-        if [ "$leise" = leise ]; then
-          wget -q --https-only --timeout=60 -O "$ziel" "$basis/$name" 2> /dev/null || return 1
-        else
-          wget -q --https-only --timeout=60 -O "$ziel" "$basis/$name" || return 1
-        fi
+        laden=(wget --no-config -q --https-only --timeout=60 --tries=3 -O "$ziel" "$basis/$name")
       else
         return 1
+      fi
+      if [ "$leise" = leise ]; then
+        begrenzt_laden "$max" "${laden[@]}" 2> /dev/null || { rm -f -- "$ziel"; return 1; }
+      else
+        begrenzt_laden "$max" "${laden[@]}" || { rm -f -- "$ziel"; return 1; }
       fi ;;
     *)
       [ -f "$basis/$name" ] && [ ! -L "$basis/$name" ] || return 1
@@ -137,6 +175,76 @@ signatur_gueltig() {
   aus=$(openssl pkeyutl -verify -pubin -inkey "$tmp/schluessel.pem" -rawin -in "$1" -sigfile "$2" 2>&1) || return 1
   [[ "$aus" == *"Signature Verified Successfully"* ]]
 }
+
+# BEGINN FREIGABELISTE
+# Strenges Leseverfahren der Freigabeliste, derselbe Text in install.sh (ab 1.2.0) und in
+# werkzeuge/gemeinsam.sh (ab 1.1.0); tests/werkzeuge-test.sh vergleicht beide. Nur Bash-Mittel, kein awk,
+# weil Debian 13 mawk hat (Drittprüfung vom 27.11.2026, D-012). Das Format der Einträge bleibt, damit
+# install.sh 1.0.0 und 1.1.x die Liste weiter lesen; ein Ablaufdatum hat die Liste nicht mehr.
+liste_pruefen() (
+  # $1 freigaben.txt. Gibt die Generation aus; Rückgabe 0, wenn die Liste eindeutig lesbar ist, sonst 1
+  # mit dem Grund auf stderr. Verlangt: eine Datei bis 1 MiB, jede Zeile mit LF abgeschlossen, keine
+  # NUL-Zeichen; genau einen Kopf "# generation <n>" (Dezimalzahl ohne führende Null, höchstens 9
+  # Ziffern); jede Zeile, in der nach "#" und Leerzeichen "generation" folgt, gilt als dieser Kopf. Andere
+  # Zeilen mit "#" am Anfang werden übergangen, auch "# gueltig-bis" älterer Listen. Jede übrige Zeile ist
+  # ein Eintrag "<version> <sha256> <status> <datum> [grund]" mit einzelnen Leerzeichen: status aus
+  # Kleinbuchstaben, Ziffern und "-" (ein unbekannter sperrt nur sein Release), datum ein Tag, den es
+  # gibt, grund höchstens 200 Zeichen aus A-Z a-z 0-9 . , : ; ( ) / + _ - und einzelnen Leerzeichen;
+  # jeder SHA-256 steht höchstens einmal darin
+  LC_ALL=C
+  local datei=$1 zeile="" groesse n=0 gelesen=0 gen=""
+  local m_kopf='^#[ ]*generation' m_gen='^# generation (0|[1-9][0-9]{0,8})$' m_wort='[A-Za-z0-9.,:;()/+_-]+'
+  local m_eintrag='^[0-9]+\.[0-9]+\.[0-9]+ ([0-9a-f]{64}) [a-z][a-z0-9-]{0,31} ([0-9]{4}-[0-9]{2}-[0-9]{2})( ('"$m_wort"'( '"$m_wort"')*))?$'
+  local -A gesehen=()
+  nein() { printf '%s: Freigabeliste: %s\n' "${WERKZEUG:-install.sh}" "$1" >&2; exit 1; }
+  datum_echt() {
+    # $1 JJJJ-MM-TT, die Form ist schon geprüft: 0, wenn es diesen Tag gibt (gregorianischer Kalender)
+    local j=$((10#${1:0:4})) m=$((10#${1:5:2})) t=$((10#${1:8:2})) letzter=31
+    case $m in
+      4|6|9|11) letzter=30 ;;
+      2) letzter=28
+         if [ $((j % 4)) -eq 0 ] && { [ $((j % 100)) -ne 0 ] || [ $((j % 400)) -eq 0 ]; }; then letzter=29; fi ;;
+    esac
+    [ "$j" -ge 1 ] && [ "$m" -ge 1 ] && [ "$m" -le 12 ] && [ "$t" -ge 1 ] && [ "$t" -le "$letzter" ]
+  }
+  [ -f "$datei" ] || nein "$datei ist keine Datei"
+  groesse=$(stat -c %s -- "$datei") || nein "die Größe von $datei ist nicht lesbar"
+  [ "$groesse" -le 1048576 ] || nein "größer als 1 MiB"
+  while IFS= read -r zeile; do
+    n=$((n + 1))
+    gelesen=$((gelesen + ${#zeile} + 1))
+    case $zeile in
+      '#'*)
+        [[ $zeile =~ $m_kopf ]] || continue
+        [[ $zeile =~ $m_gen ]] || nein "Zeile $n hat nicht die Form \"# generation <n>\" (Dezimalzahl ohne führende Null, höchstens 9 Ziffern)"
+        [ -z "$gen" ] || nein "Zeile $n nennt eine zweite Generation"
+        gen=${BASH_REMATCH[1]} ;;
+      *)
+        [[ $zeile =~ $m_eintrag ]] || nein "Zeile $n hat nicht die Form <version> <sha256> <status> <datum> [grund]"
+        datum_echt "${BASH_REMATCH[2]}" || nein "Zeile $n nennt den Tag ${BASH_REMATCH[2]}, den es nicht gibt"
+        [ "${#BASH_REMATCH[4]}" -le 200 ] || nein "Zeile $n hat einen Grund mit mehr als 200 Zeichen"
+        [ -z "${gesehen[${BASH_REMATCH[1]}]:-}" ] || nein "Zeile $n nennt den SHA-256 ${BASH_REMATCH[1]} ein zweites Mal"
+        gesehen[${BASH_REMATCH[1]}]=1 ;;
+    esac
+  done < "$datei"
+  [ -z "$zeile" ] || nein "die letzte Zeile hat kein Zeilenende"
+  [ "$gelesen" -eq "$groesse" ] || nein "die Liste enthält NUL-Zeichen"
+  [ -n "$gen" ] || nein "die Liste nennt keine Generation"
+  printf '%s\n' "$gen"
+)
+
+eintrag_zu() (
+  # $1 freigaben.txt (mit liste_pruefen geprüft), $2 SHA-256 von SHA256SUMS: gibt den Eintrag dazu aus
+  # oder nichts; nach liste_pruefen gibt es höchstens einen
+  LC_ALL=C
+  local zeile rest
+  while IFS= read -r zeile; do
+    case $zeile in '#'*) continue ;; esac
+    rest=${zeile#* }
+    if [ "${rest%% *}" = "$2" ]; then printf '%s\n' "$zeile"; fi
+  done < "$1"
+)
+# ENDE FREIGABELISTE
 
 summen_lesen() {
   local zeile n=0 muster='^[0-9a-f]{64}  ([A-Za-z0-9][A-Za-z0-9._+-]{0,127})$' name
@@ -204,11 +312,24 @@ release_lesen() {
   if [ "$(printf '%s\n%s\n' "$R_MIN" "$INSTALL_SH_VERSION" | sort -V | tail -n 1)" != "$INSTALL_SH_VERSION" ]; then
     fehler "das Release braucht install.sh ab $R_MIN, dieses ist $INSTALL_SH_VERSION; bitte das install.sh aus dem Release verwenden" 4
   fi
+  # ab 1.2.0 darf das Release nicht mehr verlangen, als sein eigenes install.sh ist (D-016)
+  if [ "$(printf '%s\n%s\n' "$R_MIN" "$R_INST_SH" | sort -V | tail -n 1)" != "$R_INST_SH" ]; then
+    fehler "RELEASE verlangt install.sh ab $R_MIN, liefert aber install.sh $R_INST_SH" 3
+  fi
   if [ -n "$VERSION_WUNSCH" ] && [ "$R_VERSION" != "$VERSION_WUNSCH" ]; then
     fehler "angefordert war Release $VERSION_WUNSCH, die signierte Liste gehört zu $R_VERSION" 3
   fi
   gelistet "$R_INSTALLER" || fehler "SHA256SUMS: der Installer $R_INSTALLER fehlt" 3
   gelistet "$R_ERGAENZUNG" || fehler "SHA256SUMS: der Ergänzungssatz $R_ERGAENZUNG fehlt" 3
+  # ab 1.2.0 ist install.sh Pflicht wie in werkzeuge/release-pruefen.sh (D-016)
+  gelistet install.sh || fehler "SHA256SUMS: install.sh fehlt" 3
+}
+
+install_sh_abgleichen() {
+  # ab 1.2.0 (D-016): INSTALL_SH_VERSION in RELEASE ist die Fassung des install.sh in diesem Release
+  local iv
+  iv=$(sed -n 's/^INSTALL_SH_VERSION=\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$tmp/dateien/install.sh")
+  [ "$iv" = "$R_INST_SH" ] || fehler "RELEASE nennt install.sh $R_INST_SH, im Release liegt install.sh ${iv:-unbekannter Fassung}" 3
 }
 
 installer_abgleichen() {
@@ -228,9 +349,11 @@ installer_abgleichen() {
 }
 
 zweiter_kanal() {
-  # ab 1.1.0 sperrt der zweite Kanal im Zweifel: ohne gültige, nicht abgelaufene Freigabeliste mindestens
-  # der Generation, die dieser Server schon kannte, und ohne Eintrag "gueltig" startet nichts (F-002)
-  local d=$tmp/kanal zeile status grund bis heute alt
+  # ab 1.1.0 sperrt der zweite Kanal im Zweifel: ohne gültige Freigabeliste mindestens der Generation, die
+  # dieser Server schon kannte, und ohne Eintrag "gueltig" startet nichts (F-002). Ab 1.2.0 wird die Liste
+  # streng gelesen (D-012), sie hat kein Ablaufdatum mehr, und ein installierender Lauf hält ihre Generation
+  # vor der Statusprüfung fest, auch wenn das Release danach abgelehnt wird (D-003)
+  local d=$tmp/kanal zeile v status grund alt
   if [ "$OHNE_KANAL" = 1 ]; then
     warnung "zweiter Kanal nicht abgefragt (--ohne-zweiten-kanal): ob das Release freigegeben oder widerrufen ist, bleibt ungeprüft"
     return 0
@@ -238,33 +361,31 @@ zweiter_kanal() {
   mkdir -p "$d"
   if ! holen "$ZWEITER_KANAL" freigaben.txt "$d/freigaben.txt" "$MAX_LISTE" leise \
      || ! holen "$ZWEITER_KANAL" freigaben.txt.sig "$d/freigaben.txt.sig" 64 leise; then
-    fehler "zweiter Kanal $ZWEITER_KANAL nicht erreichbar; nichts geändert. Ohne Prüfung der Freigabe nur mit --ohne-zweiten-kanal" 5
+    fehler "zweiter Kanal $ZWEITER_KANAL nicht erreichbar; nichts installiert. Ohne Prüfung der Freigabe nur mit --ohne-zweiten-kanal" 5
   fi
   signatur_gueltig "$d/freigaben.txt" "$d/freigaben.txt.sig" \
-    || fehler "die Freigabeliste auf dem zweiten Kanal hat keine gültige Signatur (Schlüssel SHA256:$FINGERABDRUCK); nichts geändert. Wird die Liste gerade erneuert, später noch einmal versuchen" 3
-  FREIGABE_GENERATION=$(awk '/^# generation [0-9]+$/ {print $3; exit}' "$d/freigaben.txt")
-  bis=$(awk '/^# gueltig-bis [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ {print $3; exit}' "$d/freigaben.txt")
-  [ -n "$FREIGABE_GENERATION" ] && [ -n "$bis" ] || fehler "die Freigabeliste nennt keine Generation oder kein Ablaufdatum" 3
-  heute=$(date -u +%Y-%m-%d)
-  if [[ "$heute" > "$bis" ]]; then
-    fehler "die Freigabeliste ist seit $bis abgelaufen; nichts geändert. Retrowork erneuert sie; bis dahin nur mit --ohne-zweiten-kanal" 5
-  fi
+    || fehler "die Freigabeliste auf dem zweiten Kanal hat keine gültige Signatur (Schlüssel SHA256:$FINGERABDRUCK); nichts installiert. Wird die Liste gerade ersetzt, später noch einmal versuchen" 3
+  FREIGABE_GENERATION=$(liste_pruefen "$d/freigaben.txt") \
+    || fehler "die Freigabeliste ist gültig signiert, aber nicht eindeutig lesbar (Grund in der Zeile davor); nichts installiert" 3
   # ab 1.1.1 gilt eine vorhandene, aber unlesbare Generation nicht still als 0 (G-04)
-  alt=0
-  if [ -e "$ZUSTAND_ORDNER/freigaben-generation" ]; then
-    alt=$(cat "$ZUSTAND_ORDNER/freigaben-generation" 2> /dev/null || true)
-    [[ "$alt" =~ ^[0-9]+$ ]] || fehler "die gespeicherte Generation in $ZUSTAND_ORDNER/freigaben-generation ist nicht lesbar; nichts geändert. Datei prüfen; ohne sie gilt jede gültige Liste wieder als neu" 5
-  fi
+  alt=$(gespeicherte_generation) \
+    || fehler "die gespeicherte Generation in $ZUSTAND_ORDNER/freigaben-generation ist nicht lesbar; nichts installiert. Datei prüfen; ohne sie gilt jede gültige Liste wieder als neu" 5
   [ "$FREIGABE_GENERATION" -ge "$alt" ] || fehler "die Freigabeliste hat die Generation $FREIGABE_GENERATION, dieser Server kannte schon die Generation $alt; eine ältere Liste wird nicht angenommen" 5
-  zeile=$(awk -v s="$SUMMEN_SHA" '$0 !~ /^#/ && $2 == s {print; exit}' "$d/freigaben.txt")
-  [ -n "$zeile" ] || fehler "Release $R_VERSION steht nicht in der Freigabeliste des zweiten Kanals (Generation $FREIGABE_GENERATION); nichts geändert" 5
-  status=$(awk '{print $3}' <<< "$zeile")
+  if [ "$INSTALLIEREN" = 1 ]; then
+    # die Generation ist eine beglaubigte Beobachtung, kein Ergebnis der Installation (D-003); kurz unter
+    # der Sperre des Installers, damit kein direkt gestartetes khli-php56 dazwischen den Zustand ändert
+    installer_sperre -n || fehler "ein anderer Lauf von khli-php56 ist aktiv (Sperre $SPERRE_INSTALLER); nichts installiert" 1
+    generation_festhalten || fehler "die Generation $FREIGABE_GENERATION der Freigabeliste ließ sich unter $ZUSTAND_ORDNER nicht festhalten; nichts installiert" 4
+    installer_sperre_frei
+  fi
+  zeile=$(eintrag_zu "$d/freigaben.txt" "$SUMMEN_SHA")
+  [ -n "$zeile" ] || fehler "Release $R_VERSION steht nicht in der Freigabeliste des zweiten Kanals (Generation $FREIGABE_GENERATION); nichts installiert" 5
+  IFS=' ' read -r v _ status _ grund <<< "$zeile"
+  [ "$v" = "$R_VERSION" ] || fehler "die Freigabeliste führt dieses SHA256SUMS unter der Version $v, das Release nennt $R_VERSION; nichts installiert" 3
   case "$status" in
-    gueltig) meldung "zweiter Kanal: Release $R_VERSION ist als gültig geführt (Freigabeliste Generation $FREIGABE_GENERATION, gültig bis $bis)" ;;
-    widerrufen)
-      grund=$(awk '{$1 = $2 = $3 = $4 = ""; sub(/^ +/, ""); print}' <<< "$zeile" | LC_ALL=C tr -cd ' -~')
-      fehler "Release $R_VERSION ist widerrufen: ${grund:-ohne Angabe}; bitte ein anderes Release wählen" 5 ;;
-    *) fehler "zweiter Kanal: unbekannter Status $status für Release $R_VERSION; nichts geändert" 5 ;;
+    gueltig) meldung "zweiter Kanal: Release $R_VERSION ist als gültig geführt (Freigabeliste Generation $FREIGABE_GENERATION)" ;;
+    widerrufen) fehler "Release $R_VERSION ist widerrufen: ${grund:-ohne Angabe}; bitte ein anderes Release wählen" 5 ;;
+    *) fehler "zweiter Kanal: unbekannter Status $status für Release $R_VERSION; nichts installiert" 5 ;;
   esac
 }
 
@@ -276,42 +397,104 @@ schluessel_abgleichen() {
   [ -f "$pin" ] || return 0
   # ab 1.1.1 mit eigener Meldung, wenn die Datei leer oder beschädigt ist (vorher stiller Abbruch, G-04)
   if ! pin_fp=$(fingerabdruck_von "$pin") || [[ ! "$pin_fp" =~ ^[0-9a-f]{64}$ ]]; then
-    [ "$NEUER_SCHLUESSEL" = 1 ] || fehler "der festgehaltene Schlüssel $pin ist nicht lesbar; nichts geändert. Mit --neuer-schluessel ersetzt ihn der Schlüssel dieses install.sh (SHA256:$FINGERABDRUCK)" 3
+    [ "$NEUER_SCHLUESSEL" = 1 ] || fehler "der festgehaltene Schlüssel $pin ist nicht lesbar; nichts installiert. Mit --neuer-schluessel ersetzt ihn der Schlüssel dieses install.sh (SHA256:$FINGERABDRUCK)" 3
     warnung "der festgehaltene Schlüssel $pin ist nicht lesbar; nach der Installation gilt SHA256:$FINGERABDRUCK (--neuer-schluessel)"
     return 0
   fi
   [ "$pin_fp" != "$FINGERABDRUCK" ] || return 0
-  [ "$NEUER_SCHLUESSEL" = 1 ] || fehler "dieser Server vertraut dem Release-Schlüssel SHA256:$pin_fp, dieses install.sh dem Schlüssel SHA256:$FINGERABDRUCK; nichts geändert. Nur nach einem angekündigten Schlüsselwechsel (docs/signatur.md): --neuer-schluessel" 3
+  [ "$NEUER_SCHLUESSEL" = 1 ] || fehler "dieser Server vertraut dem Release-Schlüssel SHA256:$pin_fp, dieses install.sh dem Schlüssel SHA256:$FINGERABDRUCK; nichts installiert. Nur nach einem angekündigten Schlüsselwechsel (docs/signatur.md): --neuer-schluessel" 3
   warnung "der Schlüssel SHA256:$FINGERABDRUCK ersetzt nach der Installation SHA256:$pin_fp (--neuer-schluessel)"
 }
 
-festhalten() {
-  # nach einem erfolgreichen Lauf: Schlüssel und Generation der Freigabeliste im Zustand des Installers;
-  # ab 1.1.1 über eine temporäre Datei, gegengelesen und dann umbenannt, damit kein voller Datenträger eine
-  # leere oder halbe Datei hinterlässt (G-04)
-  [ -d "$ZUSTAND_ORDNER" ] || return 0
-  local d=$ZUSTAND_ORDNER/release-ed25519.pub g=$ZUSTAND_ORDNER/freigaben-generation
-  if [ ! -f "$d" ] || [ "$NEUER_SCHLUESSEL" = 1 ] || ! fingerabdruck_von "$d" > /dev/null 2>&1; then
-    if cp -- "$tmp/schluessel.pem" "$d.neu" 2> /dev/null && [ "$(fingerabdruck_von "$d.neu" 2> /dev/null || true)" = "$FINGERABDRUCK" ] && mv -f -- "$d.neu" "$d" 2> /dev/null; then
-      :
-    else
-      rm -f -- "$d.neu" 2> /dev/null || true
-      warnung "Schlüssel nicht festgehalten"
-    fi
+# Ab 1.2.0 ersetzen die folgenden Funktionen festhalten() aus 1.1.x (Drittprüfung vom 27.11.2026, D-003 bis
+# D-005): die Generation wird vor dem Installer festgehalten, der Schlüssel danach; beides unter der Sperre
+# des Installers, die install.sh nur für diese kurzen Abschnitte nimmt.
+
+installsh_sperren() {
+  # über den ganzen installierenden Lauf, vor dem ersten Lesen des Zustands (D-004). Der Installer sperrt
+  # /run/khli-php56.lock selbst mit flock -n; hielte install.sh diese Datei, bräche er ab
+  exec 7>> "$SPERRE_INSTALL_SH" || fehler "Sperrdatei $SPERRE_INSTALL_SH lässt sich nicht anlegen; nichts installiert" 1
+  flock -n 7 || fehler "ein anderer Lauf von install.sh ist aktiv (Sperre $SPERRE_INSTALL_SH); nichts installiert" 1
+}
+
+installer_sperre() {
+  # $@ Optionen für flock (-n oder -w <sekunden>): die Sperre des Installers auf fd 8, nur für die kurzen
+  # Schreibabschnitte und nie, während der Installer läuft (D-004)
+  exec 8>> "$SPERRE_INSTALLER" || return 1
+  flock "$@" 8 || { exec 8>&-; return 1; }
+}
+
+installer_sperre_frei() {
+  exec 8>&-
+}
+
+zustand_ordner_bereit() {
+  # vor dem Start (D-005): der Zustandsordner ist ein beschreibbarer Ordner von root und kein Verweis;
+  # fehlt er, legt install.sh ihn an (0700 wie der Installer)
+  if [ ! -e "$ZUSTAND_ORDNER" ] && [ ! -L "$ZUSTAND_ORDNER" ]; then
+    mkdir -m 700 -- "$ZUSTAND_ORDNER" 2> /dev/null || return 1
   fi
-  if [ -n "${FREIGABE_GENERATION:-}" ]; then
-    local alt
-    alt=$(cat "$g" 2> /dev/null || echo 0)
-    [[ "$alt" =~ ^[0-9]+$ ]] || alt=0
-    if [ "$FREIGABE_GENERATION" -gt "$alt" ]; then
-      if printf '%s\n' "$FREIGABE_GENERATION" > "$g.neu" 2> /dev/null && [ "$(cat "$g.neu" 2> /dev/null)" = "$FREIGABE_GENERATION" ] && mv -f -- "$g.neu" "$g" 2> /dev/null; then
-        :
-      else
-        rm -f -- "$g.neu" 2> /dev/null || true
-        warnung "Generation der Freigabeliste nicht festgehalten"
-      fi
-    fi
+  [ -d "$ZUSTAND_ORDNER" ] && [ ! -L "$ZUSTAND_ORDNER" ] && [ -w "$ZUSTAND_ORDNER" ] \
+    && [ "$(stat -c %u -- "$ZUSTAND_ORDNER" 2> /dev/null)" = 0 ]
+}
+
+ziel_ok() {
+  # $1 Datei im Zustandsordner: fehlt oder ist eine reguläre Datei, kein Verweis und kein Ordner (D-005)
+  [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }
+}
+
+ersetzen() {
+  # $1 Ziel im Zustandsordner, $2 Datei mit dem neuen Inhalt (D-004, D-005): über eine eindeutige
+  # temporäre Datei im selben Ordner, gegengelesen, mit sync und mv -T (nie in einen Ordner hinein),
+  # danach das Ziel noch einmal gegengelesen und der Ordner mit sync
+  local neu
+  ziel_ok "$1" || return 1
+  neu=$(mktemp -- "$ZUSTAND_ORDNER/.${1##*/}.XXXXXX" 2> /dev/null) || return 1
+  if cp -- "$2" "$neu" 2> /dev/null && cmp -s -- "$2" "$neu" && sync -- "$neu" 2> /dev/null \
+     && mv -fT -- "$neu" "$1" 2> /dev/null && cmp -s -- "$2" "$1" && sync -- "$ZUSTAND_ORDNER" 2> /dev/null; then
+    return 0
   fi
+  rm -f -- "$neu" 2> /dev/null || true
+  return 1
+}
+
+gespeicherte_generation() {
+  # gibt die festgehaltene Generation aus, 0 ohne Datei; Rückgabe 1, wenn die Datei da, aber nicht lesbar
+  # ist: ab 1.1.1 kein stilles 0 (G-04), ab 1.2.0 nur eine reguläre Datei mit einer Dezimalzahl ohne
+  # führende Null und mit höchstens 9 Ziffern wie in der Liste
+  local g=$ZUSTAND_ORDNER/freigaben-generation wert
+  if [ ! -e "$g" ] && [ ! -L "$g" ]; then
+    printf '0\n'
+    return 0
+  fi
+  [ -f "$g" ] && [ ! -L "$g" ] || return 1
+  wert=$(cat -- "$g" 2> /dev/null) || return 1
+  [[ "$wert" =~ ^(0|[1-9][0-9]{0,8})$ ]] || return 1
+  printf '%s\n' "$wert"
+}
+
+generation_festhalten() {
+  # in jedem installierenden Lauf unter beiden Sperren: neu gelesen und nur steigend geschrieben (D-003)
+  local alt
+  alt=$(gespeicherte_generation) || return 1
+  [ "$FREIGABE_GENERATION" -gt "$alt" ] || return 0
+  printf '%s\n' "$FREIGABE_GENERATION" > "$tmp/generation" || return 1
+  ersetzen "$ZUSTAND_ORDNER/freigaben-generation" "$tmp/generation"
+}
+
+schluessel_festhalten() {
+  # nach Exit 0 des Installers unter beiden Sperren (D-004, D-005). Fehlt zustand.env inzwischen (ein
+  # paralleles uninstall), legt install.sh nichts neu an; einen inzwischen anderen gültigen Schlüssel
+  # überschreibt es ohne --neuer-schluessel nicht
+  local d=$ZUSTAND_ORDNER/release-ed25519.pub fp
+  [ -f "$ZUSTAND_DATEI" ] || return 1
+  ziel_ok "$d" || return 1
+  if [ -e "$d" ] && [ "$NEUER_SCHLUESSEL" != 1 ]; then
+    fp=$(fingerabdruck_von "$d" 2> /dev/null) || fp=""
+    [ "$fp" != "$FINGERABDRUCK" ] || return 0
+    [ -z "$fp" ] || return 1
+  fi
+  ersetzen "$d" "$tmp/schluessel.pem"
 }
 
 platz_pruefen() {
@@ -324,11 +507,12 @@ platz_pruefen() {
 }
 
 protokollieren() {
-  # eine Zeile je Lauf mit Installation, nur für root lesbar
+  # eine Zeile je Lauf mit Installation, nur für root lesbar; ab 1.2.0 steht die Generation nur einmal
+  # darin (1.1.0 und 1.1.1 schrieben sie doppelt, "Generation 22" hieß 2; D-029)
   mkdir -p "$PROTOKOLL_ORDNER" 2> /dev/null && chmod 750 "$PROTOKOLL_ORDNER" 2> /dev/null || return 0
   printf '%s install.sh %s: Release %s, SHA256SUMS %s, Schlüssel SHA256:%s, Quelle %s, Freigabeliste %s, %s, Exit %s\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$INSTALL_SH_VERSION" "$R_VERSION" "$SUMMEN_SHA" "$FINGERABDRUCK" \
-    "$BASIS" "${FREIGABE_GENERATION:+Generation $FREIGABE_GENERATION}${FREIGABE_GENERATION:-nicht abgefragt}" "$1" "$2" \
+    "$BASIS" "${FREIGABE_GENERATION:+Generation }${FREIGABE_GENERATION:-nicht abgefragt}" "$1" "$2" \
     >> "$PROTOKOLL_ORDNER/install-sh.log" 2> /dev/null || true
 }
 
@@ -389,11 +573,18 @@ main() {
     [ "$(uname -s)" = Linux ] || fehler "nur Linux" 4
     [ "$(dpkg --print-architecture 2> /dev/null || true)" = amd64 ] || fehler "nur amd64" 4
     [ "$(cut -d. -f1 /etc/debian_version 2> /dev/null || true)" = 13 ] || fehler "nur Debian 13 (gefunden: $(cat /etc/debian_version 2> /dev/null || echo unbekannt))" 4
+    # ab 1.2.0 beim Installieren als root nur die Systempfade (D-027)
+    PATH=$SYSTEMPFAD
   fi
   local w
-  for w in openssl sha256sum awk sed stat mktemp sort uniq cut; do
+  for w in openssl sha256sum awk sed stat mktemp sort uniq cut timeout; do
     command -v "$w" > /dev/null || fehler "$w fehlt (unter Debian: apt-get install openssl coreutils)" 4
   done
+  if [ "$INSTALLIEREN" = 1 ]; then
+    for w in flock cmp sync; do
+      command -v "$w" > /dev/null || fehler "$w fehlt (unter Debian: apt-get install util-linux diffutils coreutils)" 4
+    done
+  fi
   if [[ "$BASIS" == https://* ]] && ! command -v curl > /dev/null && ! command -v wget > /dev/null; then
     fehler "weder curl noch wget vorhanden" 4
   fi
@@ -419,7 +610,16 @@ main() {
     [ "$name" = RELEASE ] || datei_holen_und_pruefen "$name"
   done 3< "$tmp/namen"
   installer_abgleichen
+  install_sh_abgleichen
   meldung "Release $R_VERSION geprüft: Signatur gültig, $(wc -l < "$tmp/namen") Dateien, SHA256SUMS $SUMMEN_SHA, gebaut aus $R_COMMIT am $R_DATUM"
+  if [ "$INSTALLIEREN" = 1 ]; then
+    # ab 1.2.0 vor dem zweiten Kanal: Sperre, Zustandsordner und festgehaltener Schlüssel, damit nur eine
+    # Liste mit dem zulässigen Schlüssel eine Generation hinterlässt (D-003, D-004, D-005)
+    installsh_sperren
+    zustand_ordner_bereit || fehler "$ZUSTAND_ORDNER ist kein beschreibbarer Ordner von root und lässt sich nicht anlegen; nichts installiert" 4
+    ziel_ok "$ZUSTAND_ORDNER/release-ed25519.pub" || fehler "$ZUSTAND_ORDNER/release-ed25519.pub ist keine Datei; nichts installiert. Bitte prüfen und entfernen, dann hält der nächste Lauf den Schlüssel neu fest" 3
+    schluessel_abgleichen
+  fi
   zweiter_kanal
 
   if [ "$NUR_PRUEFEN" = 1 ] && [ -z "$NUR_LADEN" ]; then meldung "nur geprüft, nichts installiert"; return 0; fi
@@ -432,7 +632,6 @@ main() {
     return 0
   fi
 
-  schluessel_abgleichen
   local befehl=install installiert=""
   local extra=()
   if [ -f "$ZUSTAND_DATEI" ]; then
@@ -457,12 +656,21 @@ main() {
   trap 'signal=HUP' HUP
   trap 'signal=INT' INT
   trap 'signal=TERM' TERM
+  # ab 1.2.0 ohne die Sperren von install.sh (fd 7 und 8), damit kein Kind des Installers sie erbt (D-004)
   set +e
-  bash "$tmp/dateien/$R_INSTALLER" "$befehl" --ergaenzung "$tmp/dateien/$R_ERGAENZUNG" ${extra[@]+"${extra[@]}"} ${DURCH[@]+"${DURCH[@]}"} < /dev/null
+  bash "$tmp/dateien/$R_INSTALLER" "$befehl" --ergaenzung "$tmp/dateien/$R_ERGAENZUNG" ${extra[@]+"${extra[@]}"} ${DURCH[@]+"${DURCH[@]}"} < /dev/null 7>&- 8>&-
   rc=$?
   set -e
   if [ -n "$signal" ]; then warnung "Signal $signal erhalten, der Installer hat seinen Lauf beendet"; fi
-  if [ "$rc" -eq 0 ]; then festhalten; fi
+  # ab 1.2.0 nach Exit 0 unter der Sperre des Installers (ein parallel gestartetes uninstall darf zu Ende
+  # laufen); scheitert das Festhalten, endet install.sh mit 6 statt 0 (D-004, D-005)
+  if [ "$rc" -eq 0 ]; then
+    if ! installer_sperre -w 600 || ! schluessel_festhalten; then
+      rc=6
+      warnung "installiert, aber den Schlüssel SHA256:$FINGERABDRUCK nicht unter $ZUSTAND_ORDNER festgehalten (Exit 6); Ursache beheben, der nächste Lauf holt das nach"
+    fi
+    installer_sperre_frei
+  fi
   protokollieren "$befehl" "$rc"
   if [ "$rc" -eq 0 ]; then meldung "fertig: Release $R_VERSION, $befehl ohne Fehler; Prüfung jederzeit mit: khli-php56 check"; fi
   return "$rc"

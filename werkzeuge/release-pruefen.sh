@@ -1,18 +1,26 @@
 #!/bin/bash
-# release-pruefen.sh - Version 1.1.0
+# release-pruefen.sh - Version 1.2.0
+# 1.2.0: verglichen wird mit den Dateien des Commits, den RELEASE nennt (git cat-file blob), nicht mit dem
+#        Arbeitsbaum; gibt es in diesem Klon den Tag v<version>, muss er auf diesen Commit zeigen;
+#        COMMIT=unbekannt nur mit --testrelease, dann gegen den Arbeitsbaum (Drittprüfung vom 27.11.2026,
+#        D-015)
 # 1.1.0: RELEASE ganz geprüft (jedes Feld genau einmal, Originalpaket wie im Installer, Fassung von
 #        install.sh, Commit in diesem Repository; Drittprüfung vom 26.11.2026, F-019)
 # Prüft ein signiertes Release unabhängig von seinem install.sh und vergleicht es mit diesem
 # Repository. Jeder kann es ausführen; einen privaten Schlüssel braucht es nicht.
 #   1. Signatur von SHA256SUMS mit dem angegebenen öffentlichen Schlüssel (openssl direkt)
 #   2. jede Datei gegen SHA256SUMS, keine Datei zu viel oder zu wenig
-#   3. install.sh im Release ist install.sh aus diesem Repository mit eingesetztem Schlüssel
-#   4. khli-php56.sh im Release ist installer/khli-php56.sh aus diesem Repository
+#   3. install.sh im Release ist install.sh aus dem Commit in RELEASE mit eingesetztem Schlüssel
+#   4. khli-php56.sh im Release ist installer/khli-php56.sh aus diesem Commit, und der Tag v<version>
+#      zeigt, wenn es ihn gibt, auf diesen Commit
 #   5. RELEASE passt zum Installer, der Ergänzungssatz hat den SHA-256, den der Installer erwartet
 #   6. das install.sh des Releases selbst prüft es ebenso (--nur-pruefen)
 #
-# Aufruf: bash werkzeuge/release-pruefen.sh <release-ordner> [<oeffentlicher-schluessel>]
-#   Vorgabe für den Schlüssel: schluessel/release-ed25519.pub
+# Aufruf: bash werkzeuge/release-pruefen.sh [--testrelease] <release-ordner> [<oeffentlicher-schluessel>]
+#   Vorgabe für den Schlüssel: schluessel/release-ed25519.pub. Für ein Release mit Commit braucht es git
+#   und einen Klon dieses Repositorys, in dem es den Commit gibt (nicht flach, etwa git fetch --unshallow).
+#   --testrelease  ein Release mit COMMIT=unbekannt annehmen (release-bauen.sh --ohne-git, nur für Tests);
+#                  verglichen wird dann mit dem Arbeitsbaum
 # Exit: 0 in Ordnung, 2 falscher Aufruf, 3 Abweichung, 4 Voraussetzung fehlt
 set -euo pipefail
 export LC_ALL=C.UTF-8
@@ -22,7 +30,16 @@ wurzel=$(cd "$hier/.." && pwd)
 # shellcheck source=werkzeuge/gemeinsam.sh
 . "$hier/gemeinsam.sh"
 
-[ $# -ge 1 ] && [ $# -le 2 ] || fehler "Aufruf: release-pruefen.sh <release-ordner> [<oeffentlicher-schluessel>]" 2
+aufruf="Aufruf: release-pruefen.sh [--testrelease] <release-ordner> [<oeffentlicher-schluessel>]"
+testrelease=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --testrelease) testrelease=1; shift ;;
+    -*) fehler "unbekannte Option: $1. $aufruf" 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 1 ] && [ $# -le 2 ] || fehler "$aufruf" 2
 dir=$(cd -- "$1" && pwd) || fehler "Ordner nicht gefunden: $1" 4
 pub=${2:-$wurzel/schluessel/release-ed25519.pub}
 for w in openssl sha256sum awk sed cmp; do command -v "$w" > /dev/null || fehler "$w fehlt" 4; done
@@ -55,12 +72,43 @@ meldung "$n Dateien stimmen mit SHA256SUMS überein"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/khli-pruefen.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
-schluessel_einsetzen "$wurzel/install.sh" "$pub" > "$tmp/install.sh" || fehler "install.sh in diesem Repository hat keinen leeren Platzhalter" 3
-cmp -s "$tmp/install.sh" "$dir/install.sh" || fehler "install.sh im Release ist nicht install.sh aus diesem Repository mit diesem Schlüssel" 3
-cmp -s "$wurzel/installer/khli-php56.sh" "$dir/khli-php56.sh" || fehler "khli-php56.sh im Release ist nicht installer/khli-php56.sh aus diesem Repository" 3
-meldung "install.sh und khli-php56.sh entsprechen diesem Repository"
-
 rel() { sed -n "s/^$1=//p" "$dir/RELEASE"; }
+# ab 1.2.0 sind die Vorlagen die Dateien des Commits aus RELEASE, nicht der Arbeitsbaum (D-015)
+c=$(rel COMMIT)
+[[ "$c" =~ ^([0-9a-f]{40}|unbekannt)$ ]] || fehler "RELEASE: COMMIT ist ungültig" 3
+r_version=$(rel VERSION)
+if [ "$c" = unbekannt ]; then
+  [ "$testrelease" = 1 ] || fehler "RELEASE nennt keinen Commit (COMMIT=unbekannt); das ist nur für Testreleases zulässig (--testrelease)" 3
+  vorlage_install=$wurzel/install.sh
+  vorlage_installer=$wurzel/installer/khli-php56.sh
+  herkunft="dem Arbeitsbaum dieses Repositorys (Testrelease)"
+else
+  command -v git > /dev/null && git -C "$wurzel" rev-parse --git-dir > /dev/null 2>&1 \
+    || fehler "zum Vergleich mit dem Commit $c braucht es git und einen Klon dieses Repositorys" 4
+  if ! git -C "$wurzel" cat-file -e "$c^{commit}" 2> /dev/null; then
+    if [ "$(git -C "$wurzel" rev-parse --is-shallow-repository 2> /dev/null || true)" = true ]; then
+      fehler "den Commit $c gibt es in diesem flachen Klon nicht; erst git fetch --unshallow" 4
+    fi
+    fehler "RELEASE nennt den Commit $c, den es in diesem Repository nicht gibt" 3
+  fi
+  git -C "$wurzel" cat-file blob "$c:install.sh" > "$tmp/install.vorlage" 2> /dev/null || fehler "im Commit $c fehlt install.sh" 3
+  git -C "$wurzel" cat-file blob "$c:installer/khli-php56.sh" > "$tmp/khli-php56.vorlage" 2> /dev/null || fehler "im Commit $c fehlt installer/khli-php56.sh" 3
+  vorlage_install=$tmp/install.vorlage
+  vorlage_installer=$tmp/khli-php56.vorlage
+  herkunft="Commit $c"
+  if [[ "$r_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+     && tag_commit=$(git -C "$wurzel" rev-parse -q --verify "refs/tags/v$r_version^{commit}" 2> /dev/null); then
+    [ "$tag_commit" = "$c" ] || fehler "der Tag v$r_version zeigt auf $tag_commit, RELEASE nennt $c" 3
+    meldung "der Tag v$r_version zeigt auf den Commit aus RELEASE"
+  else
+    meldung "kein Tag v$r_version in diesem Klon; zugeordnet nur über den Commit $c"
+  fi
+fi
+schluessel_einsetzen "$vorlage_install" "$pub" > "$tmp/install.sh" || fehler "install.sh aus $herkunft hat keinen leeren Platzhalter" 3
+cmp -s "$tmp/install.sh" "$dir/install.sh" || fehler "install.sh im Release ist nicht install.sh aus $herkunft mit diesem Schlüssel" 3
+cmp -s "$vorlage_installer" "$dir/khli-php56.sh" || fehler "khli-php56.sh im Release ist nicht installer/khli-php56.sh aus $herkunft" 3
+meldung "install.sh und khli-php56.sh entsprechen $herkunft"
+
 version=$(sed -n 's/^KHLI_VERSION=\([0-9.]*\)$/\1/p' "$dir/khli-php56.sh")
 erg_version=$(sed -n 's/^ERGAENZUNG_VERSION=\([0-9.]*\)$/\1/p' "$dir/khli-php56.sh")
 erg_soll=$(sed -n 's/^ERGAENZUNG_SHA256=\([0-9a-f]*\)$/\1/p' "$dir/khli-php56.sh")
@@ -73,7 +121,7 @@ erg=$(rel ERGAENZUNG)
 [ -f "$dir/$erg" ] || fehler "der Ergänzungssatz $erg fehlt" 3
 [ "$(sha256 "$dir/$erg")" = "$erg_soll" ] || fehler "der Ergänzungssatz hat nicht den SHA-256, den der Installer erwartet" 3
 # ab 1.1.0: jedes Feld genau einmal, alle Pflichtfelder, Originalpaket wie im Installer, Fassung von
-# install.sh, Commit in diesem Repository (Drittprüfung vom 26.11.2026, F-019)
+# install.sh (Drittprüfung vom 26.11.2026, F-019); der Commit ist ab 1.2.0 oben geprüft
 doppelt=$(cut -d= -f1 "$dir/RELEASE" | LC_ALL=C sort | uniq -d | tr '\n' ' ')
 [ -z "$doppelt" ] || fehler "RELEASE: diese Felder stehen mehrfach darin: $doppelt" 3
 for k in PRODUKT VERSION SYSTEM INSTALLER ERGAENZUNG ORIGINAL ORIGINAL_SHA256 INSTALL_SH_MIN INSTALL_SH_VERSION COMMIT DATUM; do
@@ -87,13 +135,7 @@ o_sha=$(sed -n 's/^ORIGINAL_SHA256=\([0-9a-f]*\)$/\1/p' "$dir/khli-php56.sh")
 i_version=$(sed -n 's/^INSTALL_SH_VERSION=\([0-9.]*\)$/\1/p' "$dir/install.sh")
 [ "$(rel INSTALL_SH_VERSION)" = "$i_version" ] || fehler "RELEASE nennt install.sh $(rel INSTALL_SH_VERSION), im Release liegt $i_version" 3
 [ "$(printf '%s\n%s\n' "$(rel INSTALL_SH_MIN)" "$i_version" | sort -V | tail -n 1)" = "$i_version" ] || fehler "RELEASE verlangt install.sh ab $(rel INSTALL_SH_MIN), im Release liegt $i_version" 3
-c=$(rel COMMIT)
-[[ "$c" =~ ^([0-9a-f]{40}|unbekannt)$ ]] || fehler "RELEASE: COMMIT ist ungültig" 3
 [[ "$(rel DATUM)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fehler "RELEASE: DATUM ist ungültig" 3
-if [ "$c" != unbekannt ] && command -v git > /dev/null && git -C "$wurzel" rev-parse --git-dir > /dev/null 2>&1; then
-  git -C "$wurzel" cat-file -e "$c^{commit}" 2> /dev/null || fehler "RELEASE nennt den Commit $c, den es in diesem Repository nicht gibt" 3
-  meldung "Commit $c gibt es in diesem Repository"
-fi
 meldung "RELEASE passt zum Installer $version, zum Originalpaket, zum Ergänzungssatz $erg_version und zu install.sh $i_version"
 
 bash "$dir/install.sh" --quelle "$dir" --nur-pruefen --ohne-zweiten-kanal > "$tmp/install.txt" 2>&1 \

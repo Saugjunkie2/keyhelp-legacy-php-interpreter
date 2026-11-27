@@ -1,5 +1,9 @@
 #!/bin/bash
-# release-bauen.sh - Version 1.1.0
+# release-bauen.sh - Version 1.2.0
+# 1.2.0: Releases verlangen install.sh ab 1.2.0 (INSTALL_SH_MIN): strenges Leseverfahren der Freigabeliste
+#        ohne Ablaufdatum, Generation vor dem Installer festgehalten, Exit 6; der Bau bricht ab, wenn
+#        install.sh im Arbeitsbaum älter ist als INSTALL_SH_MIN (Drittprüfung vom 27.11.2026, D-003 bis
+#        D-005, D-012, D-016)
 # 1.1.0: Releases verlangen install.sh ab 1.1.0 (INSTALL_SH_MIN), das den zweiten Kanal im Zweifel sperrt
 #        (Drittprüfung vom 26.11.2026, F-002)
 # Stellt ein Release ohne Signatur zusammen: install.sh mit eingesetztem öffentlichem Schlüssel,
@@ -19,7 +23,7 @@ hier=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 wurzel=$(cd "$hier/.." && pwd)
 # shellcheck source=werkzeuge/gemeinsam.sh
 . "$hier/gemeinsam.sh"
-INSTALL_SH_MIN=1.1.0
+INSTALL_SH_MIN=1.2.0
 
 schluessel=$wurzel/schluessel/release-ed25519.pub
 ohne_git=0
@@ -51,6 +55,9 @@ orig_sha=$(sed -n 's/^ORIGINAL_SHA256=\([0-9a-f]*\)$/\1/p' "$installer")
 [[ "$php_version" =~ ^[0-9.]+$ && "$orig_build" =~ ^[0-9]+$ && "$orig_sha" =~ ^[0-9a-f]{64}$ ]] || fehler "Angaben zum Originalpaket im Installer nicht gefunden" 4
 inst_sh_version=$(sed -n 's/^INSTALL_SH_VERSION=\([0-9.]*\)$/\1/p' "$wurzel/install.sh")
 [[ "$inst_sh_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fehler "INSTALL_SH_VERSION in install.sh nicht gefunden" 4
+# ab 1.2.0: das Release darf nicht mehr verlangen, als sein install.sh ist (D-016)
+[ "$(printf '%s\n%s\n' "$INSTALL_SH_MIN" "$inst_sh_version" | sort -V | tail -n 1)" = "$inst_sh_version" ] \
+  || fehler "install.sh ist Fassung $inst_sh_version, neue Releases verlangen install.sh ab $INSTALL_SH_MIN" 4
 
 erg_name=khli-php56-ergaenzung-$erg_version-debian13-amd64.tar.xz
 [ -f "$erg" ] || fehler "Ergänzungssatz nicht gefunden: $erg" 4
@@ -99,4 +106,6 @@ meldung "Release $version gebaut in $ziel"
 meldung "Dateien: $(awk '{print $2}' "$ziel/SHA256SUMS" | tr '\n' ' ')"
 meldung "SHA-256 von SHA256SUMS: $(sha256 "$ziel/SHA256SUMS")"
 meldung "Schlüssel: SHA256:$fingerabdruck"
-meldung "weiter: bash werkzeuge/release-signieren.sh $ziel <privater-schluessel>, danach bash werkzeuge/release-pruefen.sh $ziel; Tag auf GitHub: v$version"
+pruefen_opt=""
+[ "$ohne_git" = 0 ] || pruefen_opt="--testrelease "
+meldung "weiter: bash werkzeuge/release-signieren.sh $ziel <privater-schluessel>, danach bash werkzeuge/release-pruefen.sh $pruefen_opt$ziel; Tag auf GitHub: v$version"

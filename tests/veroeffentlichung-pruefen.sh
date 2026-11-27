@@ -1,5 +1,9 @@
 #!/bin/bash
-# veroeffentlichung-pruefen.sh - Version 1.1.0
+# veroeffentlichung-pruefen.sh - Version 1.2.0
+# 1.2.0: die Freigabeliste hat kein Ablaufdatum mehr (Entscheidung des Betreibers vom 27.11.2026): keine
+#        Prüfung der Laufzeit und keine Erinnerung 30 Tage vorher; statt dessen muss die Liste das strenge
+#        Leseverfahren aus werkzeuge/gemeinsam.sh bestehen, das auch install.sh ab 1.2.0 benutzt; eine Zeile
+#        gueltig-bis älterer Listen gilt dort als Kommentar (Drittprüfung vom 27.11.2026, D-012)
 # 1.1.0: vergleicht auch den Schlüssel auf dem zweiten Kanal mit dem des Repositorys und prüft die
 #        Signatur der Freigabeliste selbst; eine nicht ladbare Liste und, ab install.sh 1.1.0, eine Liste
 #        ohne Ablaufdatum sind Abweichungen (unabhängige Gegenprüfung vom 26.11.2026, D-04, T-08)
@@ -8,8 +12,8 @@
 # Releases, prüft die Signatur mit schluessel/release-ed25519.pub aus diesem Repository (nicht mit dem
 # Schlüssel im geladenen Skript), install.sh gegen SHA256SUMS und den darin eingesetzten Schlüssel gegen
 # den des Repositorys; erst dann startet es dieses install.sh mit --nur-pruefen und dem echten zweiten
-# Kanal. Erwartet: Exit 0, gültige Signatur, "als gültig geführt", und eine Freigabeliste, die noch
-# mindestens 30 Tage gilt (sonst Exit 1 als Erinnerung zum Erneuern). Braucht Netz, kein root.
+# Kanal. Erwartet: Exit 0, gültige Signatur, "als gültig geführt", und eine gültig signierte
+# Freigabeliste, die das strenge Leseverfahren besteht. Braucht Netz, kein root.
 # Aufruf: bash tests/veroeffentlichung-pruefen.sh [--version <v>]
 # Exit: 0 in Ordnung, 1 Abweichung, 2 falscher Aufruf, 4 Voraussetzung fehlt
 set -uo pipefail
@@ -43,7 +47,7 @@ pruefe() {
 }
 laden() { curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 -o "$t/$1" "$basis/$1"; }
 
-printf 'veroeffentlichung-pruefen 1.1.0, Quelle %s, Schlüssel des Repositorys SHA256:%s\n' "$basis" "$fp"
+printf 'veroeffentlichung-pruefen 1.2.0, Quelle %s, Schlüssel des Repositorys SHA256:%s\n' "$basis" "$fp"
 for f in SHA256SUMS SHA256SUMS.sig install.sh RELEASE; do laden "$f" || fehler "Download gescheitert: $basis/$f" 1; done
 pruefe "Signatur von SHA256SUMS mit dem Schlüssel des Repositorys" \
   openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in "$t/SHA256SUMS" -sigfile "$t/SHA256SUMS.sig"
@@ -75,17 +79,11 @@ fi
 if kanal_laden freigaben.txt && kanal_laden freigaben.txt.sig; then
   pruefe "Signatur der Freigabeliste mit dem Schlüssel des Repositorys" \
     openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in "$t/freigaben.txt" -sigfile "$t/freigaben.txt.sig"
-  # Laufzeit: Erinnerung, wenn die Liste in weniger als 30 Tagen abläuft
-  bis=$(awk '/^# gueltig-bis [0-9-]+$/ {print $3; exit}' "$t/freigaben.txt")
-  inst_v=$(sed -n 's/^INSTALL_SH_VERSION=//p' "$t/install.sh")
-  if [ -n "$bis" ]; then
-    grenze=$(date -u -d '+30 days' +%Y-%m-%d)
-    printf 'Freigabeliste gültig bis %s, Generation %s\n' "$bis" "$(awk '/^# generation [0-9]+$/ {print $3; exit}' "$t/freigaben.txt")"
-    pruefe "Freigabeliste gilt noch mindestens 30 Tage" test ! "$grenze" \> "$bis"
-  elif [ "$(printf '%s\n%s\n' "$inst_v" 1.1.0 | sort -V | head -n 1)" = 1.1.0 ]; then
-    printf 'FEHL Freigabeliste ohne Ablaufdatum; install.sh %s lehnt sie ab\n' "$inst_v"; fehl=$((fehl + 1))
+  # ab 1.2.0 ohne Ablaufdatum; die Liste muss eindeutig lesbar sein wie für install.sh ab 1.2.0 (D-012)
+  if gen=$(liste_pruefen "$t/freigaben.txt"); then
+    printf 'ok   Freigabeliste eindeutig lesbar, Generation %s\n' "$gen"
   else
-    printf 'Freigabeliste ohne Ablaufdatum (Format vor install.sh 1.1.0; das veröffentlichte install.sh %s liest sie noch)\n' "$inst_v"
+    printf 'FEHL Freigabeliste nicht eindeutig lesbar (Grund in der Zeile davor)\n'; fehl=$((fehl + 1))
   fi
 else
   printf 'FEHL Freigabeliste nicht ladbar: %s/freigaben.txt\n' "$KANAL"; fehl=$((fehl + 1))

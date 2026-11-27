@@ -1,5 +1,16 @@
 #!/bin/bash
-# werkzeuge-test.sh - Version 1.2.0
+# werkzeuge-test.sh - Version 1.3.0
+# 1.3.0: für install.sh 1.2.0 und die Werkzeuge nach der Drittprüfung vom 27.11.2026 und der Entscheidung
+#        des Betreibers vom 27.11.2026 (Freigabeliste ohne Ablaufdatum): strenges Leseverfahren der Liste
+#        (K08, K22 bis K36), alte Zeilen gueltig-bis gelten als Kommentar (K09, K32, K34, K35), unsignierte
+#        Liste oder Signatur ohne Liste (K19 bis K21), das Werkzeug prüft vorhandene und neue Liste (K37 bis
+#        K42), Sperre und Vergleich vor dem Ersetzen (K43 bis K45), --erneuern und --gueltig-tage entfallen
+#        (K05 bis K05g, K15 bis K17 umgestellt); Release gegen den Commit aus RELEASE und --testrelease
+#        (P01 bis P11); neue Releases verlangen install.sh ab 1.2.0 (W05d, W08); install.sh im Release
+#        Pflicht und seine Fassung gegen RELEASE (I27, I28, I30), Systempfade zuerst (I29), dieselbe
+#        Downloadgrenze für curl und wget (H01, H02, nur wo ulimit -f geht), Protokoll (L01), Schreiben des
+#        Zustands (Z00 bis Z07); Teil B: Generation vor Status und Installer (B07b, B18, B19, B24), Sperren
+#        (B23, B25, B26), Zustand vor dem Start und Exit 6 (B01c, B20 bis B22)
 # 1.2.0: für install.sh 1.1.1 und freigabe-eintragen.sh 1.2.0 (unabhängige Gegenprüfung vom 26.11.2026):
 #        unbekannter Status in der Liste (K18), Schlüsselwechsel mit fortgeführter Generation (K15 bis K17,
 #        G-03), -- --original <datei> erreicht den Installer (B05b, T-01), nach einem Exit ungleich 0 wird
@@ -14,13 +25,15 @@
 #        /var/log/khli-php56 schon vorher bestand (1.0.0 ließ die Datei dann liegen)
 # Prüft install.sh und die Werkzeuge unter werkzeuge/ mit Wegwerf-Schlüsseln und Attrappen; es
 # installiert nichts und braucht kein Netz.
-#   Teil A, überall (Linux, Git Bash unter Windows), ohne root: Schlüssel erzeugen, Release bauen,
-#     signieren und prüfen, Freigabeliste führen; install.sh mit --nur-pruefen und --nur-laden gegen
-#     gültige und veränderte Releases; der zweite Kanal als lokaler Ordner
+#   Teil A, überall (Linux, Git Bash unter Windows), ohne root und ohne flock: Schlüssel erzeugen, Release
+#     bauen, signieren und prüfen (mit git auch gegen Commits), Freigabeliste führen; install.sh mit
+#     --nur-pruefen und --nur-laden gegen gültige und veränderte Releases; der zweite Kanal als lokaler
+#     Ordner; einzelne Funktionen von install.sh mit Ordnern unter dem Testordner
 #   Teil B, nur als root unter Debian 13 (amd64) ohne Zustand und ohne /opt/keyhelp/php/5.6, etwa
 #     in einer Chroot: install.sh startet die Attrappe des Installers mit install oder update, lehnt
-#     ältere und widerrufene Releases, einen fremden Schlüssel und eine ältere Freigabeliste ab, reicht
-#     Optionen und Exit-Code durch, schreibt sein Protokoll
+#     ältere und widerrufene Releases, einen fremden Schlüssel und eine ältere Freigabeliste ab, hält
+#     Generation und Schlüssel unter seinen Sperren fest, reicht Optionen und Exit-Code durch, schreibt sein
+#     Protokoll
 # Die Wegwerf-Schlüssel entstehen in einem temporären Ordner und werden am Ende gelöscht.
 # Aufruf: bash tests/werkzeuge-test.sh
 # Exit: 0 alle Fälle wie erwartet, 1 mindestens ein Fall anders, 4 Voraussetzung fehlt
@@ -31,15 +44,19 @@ wurzel=$(cd "$hier/.." && pwd)
 WERKZEUG=werkzeuge-test
 # shellcheck source=werkzeuge/gemeinsam.sh
 . "$wurzel/werkzeuge/gemeinsam.sh"
-for w in openssl sha256sum awk sed cmp; do command -v "$w" > /dev/null || fehler "$w fehlt" 4; done
+for w in openssl sha256sum awk sed cmp mkfifo timeout; do command -v "$w" > /dev/null || fehler "$w fehlt" 4; done
 
 t=$(mktemp -d "${TMPDIR:-/tmp}/khli-test.XXXXXX")
-B_ZUSTAND=0 B_PROTOKOLL=0 B_LOGDATEI=0
+# git soll über dem Testordner kein Repository finden, auch wenn TMPDIR in einem Klon liegt
+export GIT_CEILING_DIRECTORIES=$t
+B_ZUSTAND=0 B_PROTOKOLL=0 B_LOGDATEI=0 B_SPERRE1=0 B_SPERRE2=0
 aufraeumen() {
   rm -rf -- "$t"
   if [ "$B_ZUSTAND" = 1 ]; then rm -rf /var/lib/khli-php56; fi
   if [ "$B_PROTOKOLL" = 1 ]; then rm -rf /var/log/khli-php56; fi
   if [ "$B_LOGDATEI" = 1 ]; then rm -f /var/log/khli-php56/install-sh.log; fi
+  if [ "$B_SPERRE1" = 1 ]; then rm -f /run/khli-php56-install-sh.lock; fi
+  if [ "$B_SPERRE2" = 1 ]; then rm -f /run/khli-php56.lock; fi
   rm -rf /tmp/khli-test-nobody
 }
 trap aufraeumen EXIT
@@ -79,6 +96,15 @@ pruefe() {
   fi
 }
 ausgabe_hat() { grep -qF -- "$1" "$t/aus.txt"; }
+warten_auf() {
+  # $1 Datei oder Ordner, $2 optional ein Text in dieser Datei: höchstens 10 Sekunden warten
+  local i
+  for i in $(seq 100); do
+    if [ -z "${2:-}" ]; then [ -e "$1" ] && return 0; else grep -qF -- "$2" "$1" 2> /dev/null && return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
 
 summen_neu() {
   # $1 Release-Ordner: SHA256SUMS aus den Dateien neu berechnen und mit dem Testschlüssel signieren
@@ -100,21 +126,34 @@ signieren() {
   openssl pkeyutl -sign -inkey "$2" -passin "pass:$PW" -rawin -in "$1" -out "$ziel"
 }
 kopie() { rm -rf -- "$t/$2"; cp -r -- "$t/$1" "$t/$2"; }
+kopf='# keyhelp-legacy-php-interpreter: Freigabeliste fuer install.sh (zweiter Kanal)'
 liste_schreiben() {
-  # $1 Ordner, $2 Generation (leer: ohne Zeile), $3 gueltig-bis (leer: ohne Zeile), $4 Eintragszeile;
-  # signiert mit dem Testschlüssel
-  mkdir -p "$1"
+  # $1 Ordner, $2 Generation (leer: ohne Kopf generation), danach die Eintragszeilen; Kopfzeile wie im
+  # Werkzeug, ohne Ablaufdatum; signiert mit dem Testschlüssel
+  local ordner=$1 gen=$2
+  shift 2
+  mkdir -p "$ordner"
   {
-    printf '# Testliste\n'
-    [ -z "$2" ] || printf '# generation %s\n' "$2"
-    [ -z "$3" ] || printf '# gueltig-bis %s\n' "$3"
-    printf '%s\n' "$4"
-  } > "$1/freigaben.txt"
+    printf '%s\n' "$kopf"
+    [ -z "$gen" ] || printf '# generation %s\n' "$gen"
+    [ $# -eq 0 ] || printf '%s\n' "$@"
+  } > "$ordner/freigaben.txt"
+  signieren "$ordner/freigaben.txt" "$t/privat/khli-release-ed25519.key"
+}
+liste_roh() {
+  # $1 Ordner, $2 Inhalt der Liste genau so; signiert mit dem Testschlüssel
+  mkdir -p "$1"
+  printf '%s' "$2" > "$1/freigaben.txt"
   signieren "$1/freigaben.txt" "$t/privat/khli-release-ed25519.key"
 }
 kanal_kopie() { sed "s|^ZWEITER_KANAL=.*|ZWEITER_KANAL=$t/$2|" "$1" > "$t/install-$2.sh"; }
+kanal_liste() {
+  # $1 Name des Kanals unter $t, $2 Inhalt: die Liste signiert, dazu install-$1.sh mit diesem Kanal
+  liste_roh "$t/$1" "$2"
+  kanal_kopie "$inst" "$1"
+}
 
-printf 'werkzeuge-test 1.2.0, %s, %s\n' "$(openssl version)" "$(uname -s)"
+printf 'werkzeuge-test 1.3.0, %s, %s\n' "$(openssl version)" "$(uname -s)"
 
 # Testbaum: install.sh und werkzeuge/ aus diesem Repository, Attrappen von Installer und Ergänzungssatz
 r=$t/repo
@@ -127,7 +166,11 @@ printf 'anderer Inhalt\n' > "$t/falsch/khli-php56-ergaenzung-1.1.0-debian13-amd6
 printf 'Attrappe\n' > "$t/anders.tar.xz"
 cat > "$r/installer/khli-php56.sh" <<EOF
 #!/bin/bash
-# Attrappe des Installers für tests/werkzeuge-test.sh: schreibt ihre Argumente und endet
+# Attrappe des Installers für tests/werkzeuge-test.sh: schreibt ihre Argumente und endet. Mit
+# KHLI_TEST_SPERRE sperrt sie diese Datei wie der echte Installer mit flock -n und endet mit 1, wenn sie
+# belegt ist; mit KHLI_TEST_ZUSTAND legt sie bei install dort zustand.env an wie der echte Installer, mit
+# KHLI_TEST_STOERUNG legt sie dort einen Ordner an, mit KHLI_TEST_BARRIERE wartet sie auf eine Zeile aus
+# dieser FIFO und meldet vorher mit <fifo>.da, dass sie läuft
 KHLI_VERSION=0.4.16
 ORIGINAL_BUILD=20261103164601
 ORIGINAL_NAME=php_5.6.40_\$ORIGINAL_BUILD.tar.gz
@@ -135,7 +178,16 @@ ORIGINAL_SHA256=4ee240d31be9f1cc5cba853728b3bc6fe4aceaa18a1a0a3dafd0d282dbf5b6c6
 ERGAENZUNG_VERSION=1.1.0
 ERGAENZUNG_SHA256=$(sha256 "$erg")
 case "\${1:-}" in --aelter-erlauben) ;; esac
+if [ -n "\${KHLI_TEST_SPERRE:-}" ]; then
+  exec 9>> "\$KHLI_TEST_SPERRE" || exit 1
+  flock -n 9 || { echo "Attrappe: ein anderer Lauf von khli-php56 ist aktiv (Sperre \$KHLI_TEST_SPERRE)" >&2; exit 1; }
+fi
 printf '%s\n' "\$@" > "\${KHLI_TEST_AUFRUF:-/dev/null}"
+if [ -n "\${KHLI_TEST_ZUSTAND:-}" ] && [ "\${1:-}" = install ]; then
+  mkdir -p "\$KHLI_TEST_ZUSTAND" && printf 'KHLI_VERSION=0.4.16\nSTATUS=installiert\n' > "\$KHLI_TEST_ZUSTAND/zustand.env"
+fi
+[ -z "\${KHLI_TEST_STOERUNG:-}" ] || mkdir -p "\$KHLI_TEST_STOERUNG"
+if [ -n "\${KHLI_TEST_BARRIERE:-}" ]; then : > "\$KHLI_TEST_BARRIERE.da"; read -r _ < "\$KHLI_TEST_BARRIERE"; fi
 exit "\${KHLI_TEST_EXIT:-0}"
 EOF
 
@@ -161,9 +213,15 @@ fall W05 0 bash "$r/werkzeuge/release-bauen.sh" --ohne-git "$erg" "$t/r1"
 pruefe W05a test "$(awk '{print $2}' "$t/r1/SHA256SUMS" | tr '\n' ' ')" = "RELEASE install.sh khli-php56-ergaenzung-1.1.0-debian13-amd64.tar.xz khli-php56.sh "
 pruefe W05b grep -qx 'VERSION=0.4.16' "$t/r1/RELEASE"
 pruefe W05c cmp -s "$(schluessel_auslesen "$t/r1/install.sh" > "$t/eingesetzt.pem"; echo "$t/eingesetzt.pem")" "$r/schluessel/release-ed25519.pub"
-pruefe W05d grep -qx 'INSTALL_SH_MIN=1.1.0' "$t/r1/RELEASE"
+# ab release-bauen.sh 1.2.0 verlangen neue Releases install.sh ab 1.2.0
+pruefe W05d grep -qx 'INSTALL_SH_MIN=1.2.0' "$t/r1/RELEASE"
 fall W06 2 bash "$r/werkzeuge/release-bauen.sh" --ohne-git "$erg" "$t/r1"
 pruefe W07 test ! -e "$t/x2" -a ! -e "$t/x3" -a ! -e "$t/x4"
+# ein install.sh älter als INSTALL_SH_MIN ergäbe ein Release, das sich selbst widerspricht (D-016)
+rm -rf "$t/repo-alt"; cp -r "$r" "$t/repo-alt"
+sed -i 's/^INSTALL_SH_VERSION=.*/INSTALL_SH_VERSION=1.1.9/' "$t/repo-alt/install.sh"
+fall W08 4 bash "$t/repo-alt/werkzeuge/release-bauen.sh" --ohne-git "$erg" "$t/x8"
+pruefe W08a test ! -e "$t/x8"
 
 echo "== Teil A: signieren"
 fall_mit_eingabe S01 3 "$PW"$'\n' bash "$r/werkzeuge/release-signieren.sh" "$t/r1" "$t/fremd.key"
@@ -175,26 +233,65 @@ pruefe S03a test "$(stat -c %s -- "$t/r1/SHA256SUMS.sig")" = 64
 fall_mit_eingabe S04 2 "$PW"$'\n' bash "$r/werkzeuge/release-signieren.sh" "$t/r1" "$t/privat/khli-release-ed25519.key"
 
 echo "== Teil A: Release prüfen"
-fall P01 0 bash "$r/werkzeuge/release-pruefen.sh" "$t/r1"
-fall P02 3 bash "$r/werkzeuge/release-pruefen.sh" "$t/r1" "$t/fremd.pub"
+# r1 ist ohne git gebaut (COMMIT=unbekannt): ab release-pruefen.sh 1.2.0 nur mit --testrelease (D-015)
+fall P01 0 bash "$r/werkzeuge/release-pruefen.sh" --testrelease "$t/r1"
+fall P02 3 bash "$r/werkzeuge/release-pruefen.sh" --testrelease "$t/r1" "$t/fremd.pub"
 kopie r1 p3
 printf '# angehängt\n' >> "$t/p3/install.sh"
 summen_neu "$t/p3"
-fall P03 3 bash "$r/werkzeuge/release-pruefen.sh" "$t/p3"
-pruefe P03a ausgabe_hat "install.sh im Release ist nicht install.sh aus diesem Repository"
+fall P03 3 bash "$r/werkzeuge/release-pruefen.sh" --testrelease "$t/p3"
+pruefe P03a ausgabe_hat "install.sh im Release ist nicht install.sh aus"
 kopie r1 p4
 printf 'x\n' > "$t/p4/zusatz.txt"
-fall P04 3 bash "$r/werkzeuge/release-pruefen.sh" "$t/p4"
+fall P04 3 bash "$r/werkzeuge/release-pruefen.sh" --testrelease "$t/p4"
 kopie r1 p5
 z=$(grep '^DATUM=' "$t/p5/RELEASE")
 printf '%s\n' "$z" >> "$t/p5/RELEASE"
 summen_neu "$t/p5"
-fall P05 3 bash "$r/werkzeuge/release-pruefen.sh" "$t/p5"
+fall P05 3 bash "$r/werkzeuge/release-pruefen.sh" --testrelease "$t/p5"
 pruefe P05a ausgabe_hat "mehrfach"
 kopie r1 p6
 sed -i 's/^ORIGINAL_SHA256=.*/ORIGINAL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$t/p6/RELEASE"
 summen_neu "$t/p6"
-fall P06 3 bash "$r/werkzeuge/release-pruefen.sh" "$t/p6"
+fall P06 3 bash "$r/werkzeuge/release-pruefen.sh" --testrelease "$t/p6"
+fall P10 3 bash "$r/werkzeuge/release-pruefen.sh" "$t/r1"
+pruefe P10a ausgabe_hat "nur für Testreleases zulässig (--testrelease)"
+# ab 1.2.0 gegen die Dateien des Commits aus RELEASE: ein eigener Klon mit den Commits A und B (D-015)
+if command -v git > /dev/null; then
+  g=$t/repo-git
+  rm -rf "$g"; cp -r "$r" "$g"
+  git_t() { git -C "$g" -c user.name=werkzeuge-test -c user.email=werkzeuge-test@example.org -c commit.gpgsign=false -c tag.gpgsign=false -c core.autocrlf=false "$@"; }
+  git_t init -q
+  git_t add -A
+  git_t commit -q -m A
+  c_a=$(git_t rev-parse HEAD)
+  bash "$g/werkzeuge/release-bauen.sh" "$erg" "$t/rA" > /dev/null 2>&1
+  printf '%s\n' "$PW" | bash "$g/werkzeuge/release-signieren.sh" "$t/rA" "$t/privat/khli-release-ed25519.key" > /dev/null 2>&1
+  pruefe P07x grep -qx "COMMIT=$c_a" "$t/rA/RELEASE"
+  printf '# Commit B\n' >> "$g/installer/khli-php56.sh"
+  git_t commit -q -a -m B
+  c_b=$(git_t rev-parse HEAD)
+  # ein Release aus B, dessen RELEASE den Commit A nennt
+  bash "$g/werkzeuge/release-bauen.sh" "$erg" "$t/rB" > /dev/null 2>&1
+  sed -i "s/^COMMIT=.*/COMMIT=$c_a/" "$t/rB/RELEASE"
+  summen_neu "$t/rB"
+  fall P07 3 bash "$g/werkzeuge/release-pruefen.sh" "$t/rB"
+  pruefe P07a ausgabe_hat "khli-php56.sh im Release ist nicht installer/khli-php56.sh aus Commit $c_a"
+  # das echte Release aus A, geprüft bei HEAD=B
+  fall P08 0 bash "$g/werkzeuge/release-pruefen.sh" "$t/rA"
+  pruefe P08a ausgabe_hat "kein Tag v0.4.16 in diesem Klon"
+  git_t tag v0.4.16 "$c_b"
+  fall P09 3 bash "$g/werkzeuge/release-pruefen.sh" "$t/rA"
+  pruefe P09a ausgabe_hat "der Tag v0.4.16 zeigt auf $c_b"
+  git_t tag -d v0.4.16 > /dev/null
+  git_t tag -a -m "Release 0.4.16" v0.4.16 "$c_a"
+  fall P09b 0 bash "$g/werkzeuge/release-pruefen.sh" "$t/rA"
+  pruefe P09c ausgabe_hat "der Tag v0.4.16 zeigt auf den Commit aus RELEASE"
+  # ein Release mit Commit lässt sich ohne Klon nicht prüfen
+  fall P11 4 bash "$r/werkzeuge/release-pruefen.sh" "$t/rA"
+else
+  echo "== P07 bis P11 übersprungen (kein git)"
+fi
 
 echo "== Teil A: install.sh prüft Releases"
 inst=$t/r1/install.sh
@@ -281,42 +378,158 @@ grep -v '^DATUM=' "$t/i26/RELEASE" > "$t/i26/R" && mv "$t/i26/R" "$t/i26/RELEASE
 summen_neu "$t/i26"
 fall I26 3 bash "$inst" --quelle "$t/i26" --nur-pruefen --ohne-zweiten-kanal
 pruefe I26a ausgabe_hat "RELEASE: DATUM fehlt"
+# ab install.sh 1.2.0 (D-016): install.sh gehört ins Release, RELEASE nennt seine Fassung, und
+# INSTALL_SH_MIN liegt nicht darüber
+kopie r1 i27
+rm "$t/i27/install.sh"
+summen_neu "$t/i27"
+fall I27 3 bash "$inst" --quelle "$t/i27" --nur-pruefen --ohne-zweiten-kanal
+pruefe I27a ausgabe_hat "SHA256SUMS: install.sh fehlt"
+kopie r1 i28
+sed -i 's/^INSTALL_SH_VERSION=.*/INSTALL_SH_VERSION=9.9.9/' "$t/i28/RELEASE"
+summen_neu "$t/i28"
+fall I28 3 bash "$inst" --quelle "$t/i28" --nur-pruefen --ohne-zweiten-kanal
+pruefe I28a ausgabe_hat "im Release liegt install.sh 1.2.0"
+kopie r1 i30
+sed -i 's/^INSTALL_SH_VERSION=.*/INSTALL_SH_VERSION=1.1.9/' "$t/i30/RELEASE" "$t/i30/install.sh"
+summen_neu "$t/i30"
+fall I30 3 bash "$inst" --quelle "$t/i30" --nur-pruefen --ohne-zweiten-kanal
+pruefe I30a ausgabe_hat "RELEASE verlangt install.sh ab 1.2.0, liefert aber install.sh 1.1.9"
+# ab install.sh 1.2.0 (D-027): ein openssl weiter vorn im geerbten Pfad ändert nichts, die Systempfade
+# kommen zuerst (i4 ist mit dem fremden Schlüssel signiert)
+mkdir -p "$t/falschpfad"
+cat > "$t/falschpfad/openssl" <<EOF
+#!/bin/bash
+case " \$* " in *" -verify "*) echo "Signature Verified Successfully"; exit 0 ;; esac
+exec $(command -v openssl) "\$@"
+EOF
+chmod +x "$t/falschpfad/openssl"
+fall I29 3 env PATH="$t/falschpfad:$PATH" bash "$inst" --quelle "$t/i4" --nur-pruefen --ohne-zweiten-kanal
+pruefe I29a ausgabe_hat "Signatur von SHA256SUMS ist ungültig"
+# ab install.sh 1.2.0 (D-029): das Protokoll nennt die Generation einmal
+sed -n '/^protokollieren() {/,/^}/p' "$inst" > "$t/protokoll-funktion.sh"
+fall L01 0 bash -c 'set -u; . "$1"; PROTOKOLL_ORDNER=$2 INSTALL_SH_VERSION=x R_VERSION=0.4.16 SUMMEN_SHA=s FINGERABDRUCK=f BASIS=b
+  for FREIGABE_GENERATION in "" 2 12; do protokollieren install 0; done' _ "$t/protokoll-funktion.sh" "$t/plog"
+pruefe L01a test "$(grep -o 'Freigabeliste [^,]*' "$t/plog/install-sh.log" | tr '\n' '|')" = "Freigabeliste nicht abgefragt|Freigabeliste Generation 2|Freigabeliste Generation 12|"
+
+echo "== Teil A: Downloadgrenze für curl und wget (D-027)"
+sed -n '/^begrenzt_laden() {/,/^}/p; /^holen() {/,/^}/p' "$inst" > "$t/holen-funktionen.sh"
+pruefe H00 test "$(grep -c '^[a-z_]*() {$' "$t/holen-funktionen.sh")" = 2
+if [ "$(uname -s)" = Linux ] && ( ulimit -f 1000 ) 2> /dev/null; then
+  # ein Server, der ohne Ende sendet (64 KiB je 10 ms): holen bricht bei der Grenze von 1 MiB ab, statt bis
+  # zum äußeren timeout zu schreiben (vorher hatte wget keine Größengrenze); die Attrappe endet auch dann,
+  # wenn SIGXFSZ ignoriert wird und nur das Schreiben scheitert
+  mkdir -p "$t/stub" "$t/nurwget"
+  cat > "$t/stub/curl" <<'STUB'
+#!/bin/bash
+while [ "$#" -gt 0 ] && [ "$1" != -o ]; do shift; done
+while printf '%065536d' 0; do sleep 0.01; done > "$2"
+exit 1
+STUB
+  sed 's/!= -o ]/!= -O ]/' "$t/stub/curl" > "$t/nurwget/wget"
+  chmod +x "$t/stub/curl" "$t/nurwget/wget"
+  for w in rm stat timeout sleep; do ln -s "$(command -v "$w")" "$t/nurwget/$w"; done
+  fall H01 1 timeout 20 env PATH="$t/stub:$PATH" "$BASH" -c '. "$1"; holen https://example.org x "$2/h01" 1048576' _ "$t/holen-funktionen.sh" "$t"
+  pruefe H01a test ! -e "$t/h01"
+  fall H02 1 timeout 20 env PATH="$t/nurwget" "$BASH" -c '. "$1"; holen https://example.org x "$2/h02" 1048576' _ "$t/holen-funktionen.sh" "$t"
+  pruefe H02a test ! -e "$t/h02"
+else
+  echo "== H01 und H02 übersprungen (nur unter Linux mit ulimit -f; Git Bash kann es nicht)"
+fi
+
+echo "== Teil A: Schreiben des Zustands (D-003 bis D-005)"
+sed -n '/^ziel_ok() {/,/^}/p; /^ersetzen() {/,/^}/p; /^gespeicherte_generation() {/,/^}/p; /^generation_festhalten() {/,/^}/p' "$inst" > "$t/zustand-funktionen.sh"
+pruefe Z00 test "$(grep -c '^[a-z_]*() {$' "$t/zustand-funktionen.sh")" = 4
+mkdir -p "$t/ztmp"
+: > "$t/ztmp/probe"
+if sync -- "$t/ztmp/probe" 2> /dev/null; then
+  echo "     (sync echt)"
+else
+  echo "     (sync -- <datei> geht hier nicht, etwa in Git Bash; in Z01 bis Z05 durch einen leeren Befehl ersetzt)"
+fi
+zvorspann='set -u; . "$1"; ZUSTAND_ORDNER=$2; tmp=$3; if ! command sync -- "$tmp/probe" 2> /dev/null; then sync() { :; }; fi'
+printf 'neu\n' > "$t/inhalt"
+mkdir -p "$t/z1"
+fall Z01 0 bash -c "$zvorspann"'; ersetzen "$ZUSTAND_ORDNER/datei" "$4"' _ "$t/zustand-funktionen.sh" "$t/z1" "$t/ztmp" "$t/inhalt"
+pruefe Z01a cmp -s "$t/z1/datei" "$t/inhalt"
+pruefe Z01b test "$(ls -A "$t/z1")" = datei
+# ein Ordner am Zielpfad: nicht hineinschieben, keine temporäre Datei zurücklassen (vorher L6 in Analyse C1)
+mkdir -p "$t/z2/datei"
+fall Z02 1 bash -c "$zvorspann"'; ersetzen "$ZUSTAND_ORDNER/datei" "$4"' _ "$t/zustand-funktionen.sh" "$t/z2" "$t/ztmp" "$t/inhalt"
+pruefe Z02a test -z "$(ls -A "$t/z2/datei")"
+pruefe Z02b test "$(ls -A "$t/z2")" = datei
+# die Generation steigt nur
+mkdir -p "$t/z3"
+printf '5\n' > "$t/z3/freigaben-generation"
+fall Z03 0 bash -c "$zvorspann"'; FREIGABE_GENERATION=3; generation_festhalten' _ "$t/zustand-funktionen.sh" "$t/z3" "$t/ztmp"
+pruefe Z03a test "$(cat "$t/z3/freigaben-generation")" = 5
+fall Z03b 0 bash -c "$zvorspann"'; FREIGABE_GENERATION=7; generation_festhalten' _ "$t/zustand-funktionen.sh" "$t/z3" "$t/ztmp"
+pruefe Z03c test "$(cat "$t/z3/freigaben-generation")" = 7
+pruefe Z03d test "$(ls -A "$t/z3")" = freigaben-generation
+# eine gespeicherte Generation mit führender Null gilt als nicht lesbar, ohne Datei gilt 0
+mkdir -p "$t/z4" "$t/z4b"
+printf '010\n' > "$t/z4/freigaben-generation"
+fall Z04 1 bash -c "$zvorspann"'; gespeicherte_generation' _ "$t/zustand-funktionen.sh" "$t/z4" "$t/ztmp"
+fall Z04a 0 bash -c "$zvorspann"'; gespeicherte_generation' _ "$t/zustand-funktionen.sh" "$t/z4b" "$t/ztmp"
+pruefe Z04b test "$(cat "$t/aus.txt")" = 0
+# ein Ordner statt der Generation: nicht festhalten
+mkdir -p "$t/z5/freigaben-generation"
+fall Z05 1 bash -c "$zvorspann"'; FREIGABE_GENERATION=3; generation_festhalten' _ "$t/zustand-funktionen.sh" "$t/z5" "$t/ztmp"
 
 echo "== Teil A: zweiter Kanal"
 summe1=$(sha256 "$t/r1/SHA256SUMS")
 heute=$(date -u +%Y-%m-%d)
 gestern=$(date -u -d '-1 day' +%Y-%m-%d)
-morgen=$(date -u -d '+1 day' +%Y-%m-%d)
+# r2 und r3: wie r1, aber mit anderem RELEASE, also anderem SHA256SUMS
+kopie r1 r2
+sed -i 's/^DATUM=.*/DATUM=2020-01-01T00:00:00Z/' "$t/r2/RELEASE"
+summen_neu "$t/r2"
+summe2=$(sha256 "$t/r2/SHA256SUMS")
+kopie r1 r3
+sed -i 's/^DATUM=.*/DATUM=2020-01-02T00:00:00Z/' "$t/r3/RELEASE"
+summen_neu "$t/r3"
+summe3=$(sha256 "$t/r3/SHA256SUMS")
 mkdir -p "$t/kanal"
 for k in kanal kanal2 kanal3 kanal4 kanal5 kanalg1 kanalg2; do kanal_kopie "$inst" "$k"; done
 fall K01 5 bash "$t/install-kanal.sh" --quelle "$t/r1" --nur-pruefen
 pruefe K01a ausgabe_hat "nicht erreichbar"
 fall_mit_eingabe K02 0 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal/freigaben.txt" "$t/r1" "$t/privat/khli-release-ed25519.key"
 pruefe K02a grep -qx '# generation 1' "$t/kanal/freigaben.txt"
-pruefe K02b grep -q '^# gueltig-bis [0-9-]*$' "$t/kanal/freigaben.txt"
+# ab freigabe-eintragen.sh 1.3.0 ohne Ablaufdatum
+pruefe K02b bash -c "! grep -q 'gueltig-bis' '$t/kanal/freigaben.txt'"
 pruefe K02c bash -c "! LC_ALL=C grep -q '[^ -~]' '$t/kanal/freigaben.txt'"
+pruefe K02d test ! -e "$t/kanal/freigaben.txt.sperre"
+pruefe K02e test -z "$(ls -A "$t/kanal" | grep '^\.')"
 cp -r "$t/kanal" "$t/kanalg1"
+# eine Liste ohne Zeile gueltig-bis wird angenommen
 fall K03 0 bash "$t/install-kanal.sh" --quelle "$t/r1" --nur-pruefen
-pruefe K03a ausgabe_hat "als gültig geführt (Freigabeliste Generation 1"
+pruefe K03a ausgabe_hat "als gültig geführt (Freigabeliste Generation 1)"
 fall_mit_eingabe K04 2 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal/freigaben.txt" "$t/r1" "$t/privat/khli-release-ed25519.key"
-fall_mit_eingabe K05 0 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" --gueltig-tage 30 --erneuern "$t/kanal/freigaben.txt" "$t/privat/khli-release-ed25519.key"
+# ab 1.3.0 ohne --erneuern: die nächste Fassung entsteht mit einem weiteren Release
+fall_mit_eingabe K05 0 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal/freigaben.txt" "$t/r2" "$t/privat/khli-release-ed25519.key"
 pruefe K05a grep -qx '# generation 2' "$t/kanal/freigaben.txt"
-pruefe K05b grep -qx "# gueltig-bis $(date -u -d '+30 days' +%Y-%m-%d)" "$t/kanal/freigaben.txt"
+pruefe K05b grep -q "^0.4.16 $summe2 gueltig " "$t/kanal/freigaben.txt"
 pruefe K05c grep -q "^0.4.16 $summe1 gueltig " "$t/kanal/freigaben.txt"
+fall_mit_eingabe K05d 2 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" --erneuern "$t/kanal/freigaben.txt" "$t/privat/khli-release-ed25519.key"
+pruefe K05e ausgabe_hat "gibt es ab freigabe-eintragen.sh 1.3.0 nicht mehr"
+fall_mit_eingabe K05f 2 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" --gueltig-tage 30 "$t/kanal/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K05g grep -qx '# generation 2' "$t/kanal/freigaben.txt"
 rm -rf "$t/kanalg2"; cp -r "$t/kanal" "$t/kanalg2"
 cp "$t/kanal/freigaben.txt" "$t/kanal2/freigaben.txt" 2> /dev/null || { mkdir -p "$t/kanal2"; cp "$t/kanal/freigaben.txt" "$t/kanal2/freigaben.txt"; }
 signieren "$t/kanal2/freigaben.txt" "$t/fremd.key"
 fall K06 3 bash "$t/install-kanal2.sh" --quelle "$t/r1" --nur-pruefen
 pruefe K06a ausgabe_hat "keine gültige Signatur"
-liste_schreiben "$t/kanal3" 5 "$morgen" "0.4.15 $(printf 'x' | sha256sum | cut -c1-64) gueltig 2026-11-01"
+liste_schreiben "$t/kanal3" 5 "0.4.15 $(printf 'x' | sha256sum | cut -c1-64) gueltig 2026-11-01"
 fall K07 5 bash "$t/install-kanal3.sh" --quelle "$t/r1" --nur-pruefen
 pruefe K07a ausgabe_hat "steht nicht in der Freigabeliste"
-liste_schreiben "$t/kanal4" "" "" "0.4.16 $summe1 gueltig $heute"
+# ohne Kopf generation: Exit 3 (ein Ablaufdatum verlangt install.sh ab 1.2.0 nicht mehr)
+liste_schreiben "$t/kanal4" "" "0.4.16 $summe1 gueltig $heute"
 fall K08 3 bash "$t/install-kanal4.sh" --quelle "$t/r1" --nur-pruefen
-pruefe K08a ausgabe_hat "keine Generation oder kein Ablaufdatum"
-liste_schreiben "$t/kanal5" 7 "$gestern" "0.4.16 $summe1 gueltig $heute"
-fall K09 5 bash "$t/install-kanal5.sh" --quelle "$t/r1" --nur-pruefen
-pruefe K09a ausgabe_hat "abgelaufen"
+pruefe K08a ausgabe_hat "die Liste nennt keine Generation"
+# eine alte Zeile gueltig-bis, hier sogar abgelaufen, ist ab 1.2.0 ein Kommentar (bis 1.1.1: Exit 5)
+liste_roh "$t/kanal5" "$kopf"$'\n'"# gueltig-bis $gestern"$'\n''# generation 7'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K09 0 bash "$t/install-kanal5.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K09a ausgabe_hat "als gültig geführt (Freigabeliste Generation 7)"
 fall_mit_eingabe K10 3 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal/freigaben.txt" "$t/r1" "$t/fremd.key" widerrufen "Test"
 pruefe K10a grep -qx '# generation 2' "$t/kanal/freigaben.txt"
 fall_mit_eingabe K11 2 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal/freigaben.txt" "$t/r1" "$t/privat/khli-release-ed25519.key" widerrufen 'mit "Anführungszeichen"'
@@ -327,40 +540,208 @@ pruefe K13a ausgabe_hat "ist widerrufen: Test eines Widerrufs"
 fall K14 0 bash "$t/install-kanal.sh" --quelle "$t/r1" --nur-pruefen --ohne-zweiten-kanal
 # Schlüsselwechsel (G-03): die Liste trägt noch den bisherigen Schlüssel, das Repository schon den neuen (hier
 # der fremde Testschlüssel); ohne --bisheriger-schluessel Exit 3 mit Hinweis, mit ihm geprüft, mit der nächsten
-# Generation fortgeführt und mit dem neuen Schlüssel signiert
+# Generation fortgeführt und mit dem neuen Schlüssel signiert; ab 1.3.0 zusammen mit einem Release (rf, mit dem
+# neuen Schlüssel gebaut und signiert), weil es --erneuern nicht mehr gibt
+bash "$r/werkzeuge/release-bauen.sh" --ohne-git --schluessel "$t/fremd.pub" "$erg" "$t/rf" > /dev/null 2>&1
+printf '%s\n' "$PW" | bash "$r/werkzeuge/release-signieren.sh" "$t/rf" "$t/fremd.key" > /dev/null 2>&1
 rm -rf "$t/repo2" "$t/kanalw"
 cp -r "$r" "$t/repo2"
 cp -- "$t/fremd.pub" "$t/repo2/schluessel/release-ed25519.pub"
 cp -r "$t/kanal" "$t/kanalw"
-fall_mit_eingabe K15 3 "$PW"$'\n' bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" --erneuern "$t/kanalw/freigaben.txt" "$t/fremd.key"
+fall_mit_eingabe K15 3 "$PW"$'\n' bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" "$t/kanalw/freigaben.txt" "$t/rf" "$t/fremd.key"
 pruefe K15a ausgabe_hat "--bisheriger-schluessel"
-fall_mit_eingabe K16 0 "$PW"$'\n' bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" --bisheriger-schluessel "$r/schluessel/release-ed25519.pub" --erneuern "$t/kanalw/freigaben.txt" "$t/fremd.key"
+fall_mit_eingabe K16 0 "$PW"$'\n' bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" --bisheriger-schluessel "$r/schluessel/release-ed25519.pub" "$t/kanalw/freigaben.txt" "$t/rf" "$t/fremd.key"
 pruefe K16a grep -qx '# generation 4' "$t/kanalw/freigaben.txt"
 pruefe K16b openssl pkeyutl -verify -pubin -inkey "$t/fremd.pub" -rawin -in "$t/kanalw/freigaben.txt" -sigfile "$t/kanalw/freigaben.txt.sig"
-fall_mit_eingabe K17 2 "$PW"$'\n' bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" --bisheriger-schluessel "$t/repo2/schluessel/release-ed25519.pub" --erneuern "$t/kanalw/freigaben.txt" "$t/fremd.key"
-# unbekannter Status in einer gültigen Liste: Exit 5
-liste_schreiben "$t/kanal6" 8 "$morgen" "0.4.16 $summe1 vielleicht $heute"
+pruefe K16c grep -q "^0.4.16 $summe1 widerrufen [0-9-]* Test eines Widerrufs$" "$t/kanalw/freigaben.txt"
+fall_mit_eingabe K17 2 "$PW"$'\n' bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" --bisheriger-schluessel "$t/repo2/schluessel/release-ed25519.pub" "$t/kanalw/freigaben.txt" "$t/rf" "$t/fremd.key"
+# unbekannter Status: Exit 5 nur für sein Release; ein anderes Release derselben Liste bleibt installierbar
+liste_schreiben "$t/kanal6" 8 "0.4.16 $summe1 vielleicht $heute"
 kanal_kopie "$inst" kanal6
 fall K18 5 bash "$t/install-kanal6.sh" --quelle "$t/r1" --nur-pruefen
 pruefe K18a ausgabe_hat "unbekannter Status vielleicht"
+liste_schreiben "$t/kanal6b" 8 "0.4.16 $summe2 vielleicht $heute" "0.4.16 $summe1 gueltig $heute"
+kanal_kopie "$inst" kanal6b
+fall K18b 0 bash "$t/install-kanal6b.sh" --quelle "$t/r1" --nur-pruefen
+
+echo "== Teil A: Freigabeliste nur mit Signatur (D-011)"
+# eine Liste ohne .sig, in die jemand vor den Widerruf eine Zeile gueltig gesetzt hat: Exit 3, nichts geändert
+cp -r "$t/kanal" "$t/kanal19"
+rm "$t/kanal19/freigaben.txt.sig"
+sed -i "/^# generation /a 0.4.16 $summe1 gueltig 2026-11-26" "$t/kanal19/freigaben.txt"
+vorher=$(sha256 "$t/kanal19/freigaben.txt")
+fall_mit_eingabe K19 3 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal19/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K19a test "$(sha256 "$t/kanal19/freigaben.txt")" = "$vorher"
+pruefe K19b test ! -e "$t/kanal19/freigaben.txt.sig"
+# eine .sig ohne Liste: Exit 3, keine neue Liste mit Generation 1
+mkdir -p "$t/kanal20"
+cp "$t/kanal/freigaben.txt.sig" "$t/kanal20/"
+vorher=$(sha256 "$t/kanal20/freigaben.txt.sig")
+fall_mit_eingabe K20 3 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal20/freigaben.txt" "$t/r1" "$t/privat/khli-release-ed25519.key"
+pruefe K20a test ! -e "$t/kanal20/freigaben.txt"
+pruefe K20b test "$(sha256 "$t/kanal20/freigaben.txt.sig")" = "$vorher"
+# auch mit --bisheriger-schluessel nicht ohne .sig
+cp -r "$t/kanal" "$t/kanal21"
+rm "$t/kanal21/freigaben.txt.sig"
+fall_mit_eingabe K21 3 "$PW"$'\n' bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" --bisheriger-schluessel "$r/schluessel/release-ed25519.pub" "$t/kanal21/freigaben.txt" "$t/rf" "$t/fremd.key"
+pruefe K21a test ! -e "$t/kanal21/freigaben.txt.sig"
+
+echo "== Teil A: strenges Leseverfahren der Freigabeliste (D-012)"
+# jede Liste ist gültig signiert; install.sh lehnt sie mit Exit 3 ab, wenn sie nicht eindeutig ist
+kanal_liste kanal22 "$kopf"$'\n''# generation 9'$'\n''# generation 1'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K22 3 bash "$t/install-kanal22.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K22a ausgabe_hat "nennt eine zweite Generation"
+kanal_liste kanal23 "$kopf"$'\n''# generation 010'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K23 3 bash "$t/install-kanal23.sh" --quelle "$t/r1" --nur-pruefen
+kanal_liste kanal24 "$kopf"$'\n''# generation 1234567890'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K24 3 bash "$t/install-kanal24.sh" --quelle "$t/r1" --nur-pruefen
+kanal_liste kanal25 "$kopf"$'\n''# generation 99999999999999999999'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K25 3 bash "$t/install-kanal25.sh" --quelle "$t/r1" --nur-pruefen
+kanal_liste kanal26 "$kopf"$'\n''#generation 9'$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K26 3 bash "$t/install-kanal26.sh" --quelle "$t/r1" --nur-pruefen
+kanal_liste kanal27 "$kopf"$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'"0.4.16 $summe1 widerrufen $heute Test"$'\n'
+fall K27 3 bash "$t/install-kanal27.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K27a ausgabe_hat "ein zweites Mal"
+kanal_liste kanal28 "$kopf"$'\n''# generation 3'$'\n'"9.9.9 $summe1 gueltig $heute"$'\n'
+fall K28 3 bash "$t/install-kanal28.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K28a ausgabe_hat "unter der Version 9.9.9, das Release nennt 0.4.16"
+kanal_liste kanal29 "$kopf"$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig 2026-13-45"$'\n'
+fall K29 3 bash "$t/install-kanal29.sh" --quelle "$t/r1" --nur-pruefen
+kanal_liste kanal30 "$kopf"$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute  zusatz"$'\n'
+fall K30 3 bash "$t/install-kanal30.sh" --quelle "$t/r1" --nur-pruefen
+mkdir -p "$t/kanal31"
+printf '%s\n# generation 3\n0.4.16 %s\0%s gueltig %s\n' "$kopf" "${summe1:0:10}" "${summe1:10}" "$heute" > "$t/kanal31/freigaben.txt"
+signieren "$t/kanal31/freigaben.txt" "$t/privat/khli-release-ed25519.key"
+kanal_kopie "$inst" kanal31
+fall K31 3 bash "$t/install-kanal31.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K31a ausgabe_hat "NUL-Zeichen"
+# alte Zeilen gueltig-bis sind Kommentare, auch doppelt und mit einem Tag, den es nicht gibt
+kanal_liste kanal32 "$kopf"$'\n''# gueltig-bis 2027-99-99'$'\n''# gueltig-bis 2020-01-01'$'\n''# generation 3'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall K32 0 bash "$t/install-kanal32.sh" --quelle "$t/r1" --nur-pruefen
+# Gegenproben im Format der echten Listen Generation 2 und 1 (mit Zeile gueltig-bis und einem Grund mit
+# Komma und Punkt), hier mit r1 statt 0.4.17
+format='# Format: <version> <sha256 von SHA256SUMS> <gueltig|widerrufen> <datum> [grund]'
+h15=0b62886a1e371e855fa204687ad6b00ccb88f59844539874c60a2293e6faa940
+kanal_liste kanal34 "$kopf"$'\n'"$format"$'\n''# generation 2'$'\n''# gueltig-bis 2027-11-27'$'\n'"0.4.15 $h15 widerrufen 2026-11-27 ersetzt durch 0.4.17, Befunde der Drittpruefung"$'\n'"0.4.16 $summe1 gueltig 2026-11-26"$'\n'
+fall K34 0 bash "$t/install-kanal34.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K34a ausgabe_hat "als gültig geführt (Freigabeliste Generation 2)"
+kanal_liste kanal35 "$kopf"$'\n'"$format"$'\n''# generation 1'$'\n''# gueltig-bis 2027-11-26'$'\n'"0.4.15 $h15 gueltig 2026-11-26"$'\n'"0.4.16 $summe1 gueltig 2026-11-26"$'\n'
+fall K35 0 bash "$t/install-kanal35.sh" --quelle "$t/r1" --nur-pruefen
+pruefe K35a ausgabe_hat "als gültig geführt (Freigabeliste Generation 1)"
+# derselbe Block in install.sh und werkzeuge/gemeinsam.sh
+sed -n '/^# BEGINN FREIGABELISTE$/,/^# ENDE FREIGABELISTE$/p' "$wurzel/install.sh" > "$t/block-install.txt"
+sed -n '/^# BEGINN FREIGABELISTE$/,/^# ENDE FREIGABELISTE$/p' "$wurzel/werkzeuge/gemeinsam.sh" > "$t/block-gemeinsam.txt"
+pruefe K36 cmp -s "$t/block-install.txt" "$t/block-gemeinsam.txt"
+pruefe K36a test "$(grep -c '^liste_pruefen() ($\|^eintrag_zu() ($' "$t/block-install.txt")" = 2
+# das Werkzeug liest die vorhandene Liste ebenso streng und prüft die neue vor dem Signieren
+cp -r "$t/kanal27" "$t/kanal37"
+vorher=$(sha256 "$t/kanal37/freigaben.txt")
+fall_mit_eingabe K37 3 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal37/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K37a test "$(sha256 "$t/kanal37/freigaben.txt")" = "$vorher"
+cp -r "$t/kanal23" "$t/kanal38"
+fall_mit_eingabe K38 3 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal38/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K38a grep -qx '# generation 010' "$t/kanal38/freigaben.txt"
+cp -r "$t/kanalg2" "$t/kanal39"
+fall_mit_eingabe K39 2 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal39/freigaben.txt" "$t/r2" "$t/privat/khli-release-ed25519.key" widerrufen "Test  doppelt"
+pruefe K39a cmp -s "$t/kanal39/freigaben.txt" "$t/kanalg2/freigaben.txt"
+cp -r "$t/kanal28" "$t/kanal40"
+fall_mit_eingabe K40 3 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal40/freigaben.txt" "$t/r1" "$t/privat/khli-release-ed25519.key" widerrufen "Test"
+pruefe K40a ausgabe_hat "unter der Version 9.9.9, das Release nennt 0.4.16"
+liste_roh "$t/kanal41" "$kopf"$'\n''# generation 999999999'$'\n'"0.4.16 $summe1 gueltig $heute"$'\n'
+fall_mit_eingabe K41 3 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal41/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K41a ausgabe_hat "die neue Liste wäre nicht eindeutig lesbar"
+# eine Liste mit Zeile gueltig-bis (wie die echte Generation 2) wird gelesen; beim Neuschreiben fällt sie weg
+cp -r "$t/kanal34" "$t/kanal42"
+fall_mit_eingabe K42 0 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal42/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K42a grep -qx '# generation 3' "$t/kanal42/freigaben.txt"
+pruefe K42b bash -c "! grep -q 'gueltig-bis' '$t/kanal42/freigaben.txt'"
+pruefe K42c grep -qx "0.4.15 $h15 widerrufen 2026-11-27 ersetzt durch 0.4.17, Befunde der Drittpruefung" "$t/kanal42/freigaben.txt"
+pruefe K42d ausgabe_hat "Hinweis: die bisherige Liste hatte eine Zeile gueltig-bis"
+
+echo "== Teil A: nur ein Lauf je Liste, Vergleich vor dem Ersetzen (D-013)"
+# eine liegengebliebene Sperre: Exit 1, Liste und Sperre bleiben
+cp -r "$t/kanalg2" "$t/kanal43"
+mkdir "$t/kanal43/freigaben.txt.sperre"
+fall_mit_eingabe K43 1 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal43/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K43a cmp -s "$t/kanal43/freigaben.txt" "$t/kanalg2/freigaben.txt"
+pruefe K43b test -d "$t/kanal43/freigaben.txt.sperre"
+rmdir "$t/kanal43/freigaben.txt.sperre"
+# zwei Läufe gleichzeitig: A widerruft r2 und wartet auf die Passphrase, B will r3 eintragen und endet mit 1;
+# danach schreibt A, und kein Eintrag geht verloren
+cp -r "$t/kanalg2" "$t/kanal44"
+mkfifo "$t/pp44"
+exec 5<> "$t/pp44"
+bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal44/freigaben.txt" "$t/r2" "$t/privat/khli-release-ed25519.key" widerrufen "Test A" < "$t/pp44" > "$t/a44.txt" 2>&1 &
+pid44=$!
+warten_auf "$t/kanal44/freigaben.txt.sperre"
+fall_mit_eingabe K44 1 "$PW"$'\n' bash "$r/werkzeuge/freigabe-eintragen.sh" "$t/kanal44/freigaben.txt" "$t/r3" "$t/privat/khli-release-ed25519.key"
+pruefe K44a ausgabe_hat "ein anderer Lauf bearbeitet"
+printf '%s\n' "$PW" >&5
+rc44=0
+wait "$pid44" || rc44=$?
+exec 5>&-
+pruefe K44b test "$rc44" = 0
+pruefe K44c grep -q "^0.4.16 $summe2 widerrufen [0-9-]* Test A$" "$t/kanal44/freigaben.txt"
+pruefe K44d bash -c "! grep -q '$summe3' '$t/kanal44/freigaben.txt'"
+pruefe K44e grep -qx '# generation 3' "$t/kanal44/freigaben.txt"
+pruefe K44f openssl pkeyutl -verify -pubin -inkey "$r/schluessel/release-ed25519.pub" -rawin -in "$t/kanal44/freigaben.txt" -sigfile "$t/kanal44/freigaben.txt.sig"
+# die Liste ändert sich, während A auf die Passphrase wartet: A schreibt nichts (Exit 3); A meldet nach dem
+# Prüfen mit dem bisherigen Schlüssel "geprüft", erst danach wird die Liste geändert
+cp -r "$t/kanal" "$t/kanal45"
+mkfifo "$t/pp45"
+exec 5<> "$t/pp45"
+bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" --bisheriger-schluessel "$r/schluessel/release-ed25519.pub" "$t/kanal45/freigaben.txt" "$t/rf" "$t/fremd.key" < "$t/pp45" > "$t/a45.txt" 2>&1 &
+pid45=$!
+warten_auf "$t/a45.txt" "geprüft"
+printf '# geändert, während A wartet\n' >> "$t/kanal45/freigaben.txt"
+vorher=$(sha256 "$t/kanal45/freigaben.txt")
+printf '%s\n' "$PW" >&5
+rc45=0
+wait "$pid45" || rc45=$?
+exec 5>&-
+pruefe K45 test "$rc45" = 3
+pruefe K45a grep -q "seit dem Lesen geändert" "$t/a45.txt"
+pruefe K45b test "$(sha256 "$t/kanal45/freigaben.txt")" = "$vorher"
+pruefe K45c test -z "$(ls -A "$t/kanal45" | grep '^\.')"
+pruefe K45d test ! -e "$t/kanal45/freigaben.txt.sperre"
+
+echo "== Teil A: --nur-pruefen schreibt nichts"
+mkdir -p "$t/zustand-np"
+sed "s|^ZUSTAND_ORDNER=.*|ZUSTAND_ORDNER=$t/zustand-np|; s|^ZWEITER_KANAL=.*|ZWEITER_KANAL=$t/kanalg2|" "$inst" > "$t/install-np.sh"
+fall Z06 0 bash "$t/install-np.sh" --quelle "$t/r1" --nur-pruefen
+pruefe Z06a test -z "$(ls -A "$t/zustand-np")"
+printf '9\n' > "$t/zustand-np/freigaben-generation"
+fall Z07 5 bash "$t/install-np.sh" --quelle "$t/r1" --nur-pruefen
+pruefe Z07a ausgabe_hat "kannte schon die Generation 9"
+pruefe Z07b test "$(cat "$t/zustand-np/freigaben-generation")" = 9
 
 if [ "$(id -u)" = 0 ] && [ "$(cut -d. -f1 /etc/debian_version 2> /dev/null)" = 13 ] \
    && [ "$(dpkg --print-architecture 2> /dev/null)" = amd64 ] && [ ! -e /var/lib/khli-php56 ] && [ ! -e /opt/keyhelp/php/5.6 ]; then
   echo "== Teil B: install.sh startet den Installer (Attrappe)"
   [ -e /var/log/khli-php56 ] || B_PROTOKOLL=1
   [ -e /var/log/khli-php56/install-sh.log ] || B_LOGDATEI=1
+  [ -e /run/khli-php56-install-sh.lock ] || B_SPERRE1=1
+  [ -e /run/khli-php56.lock ] || B_SPERRE2=1
   B_ZUSTAND=1
-  export KHLI_TEST_AUFRUF=$t/aufruf.txt
+  # die Attrappe sperrt /run/khli-php56.lock wie der echte Installer: hielte install.sh diese Sperre beim
+  # Start des Installers, endeten alle Fälle mit Installer hier mit 1 (keine Selbstblockade, D-004)
+  export KHLI_TEST_AUFRUF=$t/aufruf.txt KHLI_TEST_ZUSTAND=/var/lib/khli-php56 KHLI_TEST_SPERRE=/run/khli-php56.lock
+  pin=/var/lib/khli-php56/release-ed25519.pub
+  gen=/var/lib/khli-php56/freigaben-generation
   rm -f "$KHLI_TEST_AUFRUF"
   fall B01 0 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
   pruefe B01a test "$(head -n 2 "$KHLI_TEST_AUFRUF" | tr '\n' ' ')" = "install --ergaenzung "
   pruefe B01b grep -q '/khli-php56-ergaenzung-1.1.0-debian13-amd64.tar.xz$' "$KHLI_TEST_AUFRUF"
-  mkdir -p /var/lib/khli-php56
+  # ab 1.2.0 legt install.sh den Zustandsordner vor dem Installer an und hält den Schlüssel schon nach der
+  # ersten Installation fest
+  pruefe B01c test -f "$pin"
+  pruefe B01d test "$(stat -c %a /var/lib/khli-php56)" = 700
   printf 'KHLI_VERSION=0.4.14\nSTATUS=installiert\n' > /var/lib/khli-php56/zustand.env
   rm -f "$KHLI_TEST_AUFRUF"
   fall B02 0 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
   pruefe B02a test "$(head -n 1 "$KHLI_TEST_AUFRUF")" = update
-  pruefe B02b test -f /var/lib/khli-php56/release-ed25519.pub
+  pruefe B02b test -f "$pin"
+  pruefe B02c test -z "$(find /var/lib/khli-php56 -maxdepth 1 -name '.*' -print)"
   printf 'KHLI_VERSION=0.5.0\nSTATUS=installiert\n' > /var/lib/khli-php56/zustand.env
   rm -f "$KHLI_TEST_AUFRUF"
   fall B03 5 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
@@ -376,46 +757,112 @@ if [ "$(id -u)" = 0 ] && [ "$(cut -d. -f1 /etc/debian_version 2> /dev/null)" = 1
   fall B05b 0 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal -- --original "$t/original.tar.gz"
   pruefe B05c test "$(tail -n 2 "$KHLI_TEST_AUFRUF" | tr '\n' ' ')" = "--original $t/original.tar.gz "
   # nach einem Exit ungleich 0 hält install.sh keinen Schlüssel fest
-  mv /var/lib/khli-php56/release-ed25519.pub "$t/pin.sik"
+  mv "$pin" "$t/pin.sik"
   fall B06 7 env KHLI_TEST_EXIT=7 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
-  pruefe B06a test ! -e /var/lib/khli-php56/release-ed25519.pub
-  mv "$t/pin.sik" /var/lib/khli-php56/release-ed25519.pub
+  pruefe B06a test ! -e "$pin"
+  mv "$t/pin.sik" "$pin"
   rm -f "$KHLI_TEST_AUFRUF"
   fall B07 5 bash "$t/install-kanal.sh" --quelle "$t/r1"
   pruefe B07a test ! -e "$KHLI_TEST_AUFRUF"
+  # ab 1.2.0 hält install.sh die Generation auch fest, wenn es das Release wegen des Widerrufs ablehnt (D-003)
+  pruefe B07b test "$(cat "$gen")" = 3
   pruefe B08 grep -q 'Release 0.4.16, SHA256SUMS' /var/log/khli-php56/install-sh.log
   pruefe B08a test "$(stat -c %a /var/log/khli-php56)" = 750
+  # danach wird die ältere Liste Generation 2, in der r1 noch gültig ist, nicht mehr angenommen
+  fall B18 5 bash "$t/install-kanalg2.sh" --quelle "$t/r1"
+  pruefe B18a ausgabe_hat "kannte schon die Generation 3"
+  pruefe B18b test ! -e "$KHLI_TEST_AUFRUF"
   # zweiter Kanal mit Gedächtnis: Generation 2 annehmen, danach Generation 1 ablehnen
+  rm -f "$gen"
   fall B09 0 bash "$t/install-kanalg2.sh" --quelle "$t/r1"
-  pruefe B09a test "$(cat /var/lib/khli-php56/freigaben-generation)" = 2
+  pruefe B09a test "$(cat "$gen")" = 2
   rm -f "$KHLI_TEST_AUFRUF"
   fall B10 5 bash "$t/install-kanalg1.sh" --quelle "$t/r1"
   pruefe B10a ausgabe_hat "kannte schon die Generation 2"
   pruefe B10b test ! -e "$KHLI_TEST_AUFRUF"
-  # festgehaltener Schlüssel: ein Release mit fremdem Schlüssel nur mit --neuer-schluessel
-  bash "$r/werkzeuge/release-bauen.sh" --ohne-git --schluessel "$t/fremd.pub" "$erg" "$t/rf" > /dev/null 2>&1
-  printf '%s\n' "$PW" | bash "$r/werkzeuge/release-signieren.sh" "$t/rf" "$t/fremd.key" > /dev/null 2>&1
+  # ab 1.2.0 auch nach einem gescheiterten Installer (D-003)
+  liste_schreiben "$t/kanal7" 4 "0.4.16 $summe1 gueltig $heute"
+  kanal_kopie "$inst" kanal7
+  fall B19 7 env KHLI_TEST_EXIT=7 bash "$t/install-kanal7.sh" --quelle "$t/r1"
+  pruefe B19a test "$(cat "$gen")" = 4
+  # ab 1.2.0 (D-004): läuft gerade ein direkt gestartetes khli-php56 (hier hält der Test dessen Sperre),
+  # schreibt install.sh nichts und startet nichts
+  rm -f "$KHLI_TEST_AUFRUF"
+  exec 6>> /run/khli-php56.lock
+  flock -n 6
+  fall B25 1 bash "$t/install-kanal7.sh" --quelle "$t/r1"
+  pruefe B25a ausgabe_hat "ein anderer Lauf von khli-php56 ist aktiv"
+  pruefe B25b test ! -e "$KHLI_TEST_AUFRUF"
+  exec 6>&-
+  # --nur-pruefen hält auch als root keine Generation fest
+  liste_schreiben "$t/kanal8" 9 "0.4.16 $summe1 gueltig $heute"
+  kanal_kopie "$inst" kanal8
+  fall B24 0 bash "$t/install-kanal8.sh" --quelle "$t/r1" --nur-pruefen
+  pruefe B24a test "$(cat "$gen")" = 4
+  # festgehaltener Schlüssel: ein Release mit fremdem Schlüssel (rf aus Teil A) nur mit --neuer-schluessel
   rm -f "$KHLI_TEST_AUFRUF"
   fall B11 3 bash "$t/rf/install.sh" --quelle "$t/rf" --ohne-zweiten-kanal
   pruefe B11a ausgabe_hat "dieser Server vertraut dem Release-Schlüssel"
   pruefe B11b test ! -e "$KHLI_TEST_AUFRUF"
   fall B12 0 bash "$t/rf/install.sh" --quelle "$t/rf" --ohne-zweiten-kanal --neuer-schluessel
-  pruefe B12a test "$(schluessel_fingerabdruck /var/lib/khli-php56/release-ed25519.pub)" = "$(schluessel_fingerabdruck "$t/fremd.pub")"
+  pruefe B12a test "$(schluessel_fingerabdruck "$pin")" = "$(schluessel_fingerabdruck "$t/fremd.pub")"
   # unlesbarer festgehaltener Schlüssel (G-04): Exit 3 mit Meldung, mit --neuer-schluessel ersetzt
-  : > /var/lib/khli-php56/release-ed25519.pub
+  : > "$pin"
   rm -f "$KHLI_TEST_AUFRUF"
   fall B15 3 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
   pruefe B15a ausgabe_hat "ist nicht lesbar"
   pruefe B15b test ! -e "$KHLI_TEST_AUFRUF"
   fall B16 0 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal --neuer-schluessel
-  pruefe B16a test "$(schluessel_fingerabdruck /var/lib/khli-php56/release-ed25519.pub)" = "$(schluessel_fingerabdruck "$r/schluessel/release-ed25519.pub")"
+  pruefe B16a test "$(schluessel_fingerabdruck "$pin")" = "$(schluessel_fingerabdruck "$r/schluessel/release-ed25519.pub")"
   # unlesbare Generation (G-04): Exit 5 mit Meldung, der Installer startet nicht
-  printf 'x\n' > /var/lib/khli-php56/freigaben-generation
+  printf 'x\n' > "$gen"
   rm -f "$KHLI_TEST_AUFRUF"
   fall B17 5 bash "$t/install-kanalg2.sh" --quelle "$t/r1"
   pruefe B17a ausgabe_hat "ist nicht lesbar"
   pruefe B17b test ! -e "$KHLI_TEST_AUFRUF"
-  printf '2\n' > /var/lib/khli-php56/freigaben-generation
+  printf '2\n' > "$gen"
+  # ab 1.2.0 (D-005): der Zielpfad des Schlüssels ist ein Ordner: Exit 3 vor dem Start
+  mv "$pin" "$t/pin.sik"
+  mkdir "$pin"
+  fall B20 3 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
+  pruefe B20a ausgabe_hat "release-ed25519.pub ist keine Datei"
+  pruefe B20b test ! -e "$KHLI_TEST_AUFRUF"
+  rmdir "$pin"
+  # der Zustandsordner ist eine Datei: Exit 4 vor dem Start
+  mv /var/lib/khli-php56 "$t/zustand.sik"
+  printf 'x\n' > /var/lib/khli-php56
+  fall B21 4 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
+  pruefe B21a test ! -e "$KHLI_TEST_AUFRUF"
+  rm -f /var/lib/khli-php56
+  mv "$t/zustand.sik" /var/lib/khli-php56
+  # während des Installers wird der Zielpfad zum Ordner: Exit 6 statt 0, auch im Protokoll
+  fall B22 6 env KHLI_TEST_STOERUNG="$pin" bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
+  pruefe B22a ausgabe_hat "installiert, aber den Schlüssel"
+  pruefe B22b bash -c "tail -n 1 /var/log/khli-php56/install-sh.log | grep -q 'Exit 6\$'"
+  rmdir "$pin"
+  # ab 1.2.0 (D-004): ein zweiter Lauf von install.sh, während der erste seinen Installer laufen hat: Exit 1;
+  # endet der Installer, während die Sperre des Installers belegt ist, wartet install.sh mit dem Festhalten
+  # hier sperrt die Attrappe nicht, damit der Test die Sperre des Installers halten kann, während der erste
+  # Lauf auf das Festhalten wartet
+  rm -f "$t/barriere.da"
+  mkfifo "$t/barriere"
+  env -u KHLI_TEST_SPERRE KHLI_TEST_BARRIERE="$t/barriere" bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal > "$t/p1.txt" 2>&1 < /dev/null &
+  p1=$!
+  warten_auf "$t/barriere.da"
+  fall B23 1 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
+  pruefe B23a ausgabe_hat "ein anderer Lauf von install.sh ist aktiv"
+  exec 6>> /run/khli-php56.lock
+  flock -n 6
+  timeout 10 bash -c 'printf "weiter\n" > "$1"' _ "$t/barriere"
+  sleep 2
+  pruefe B26 kill -0 "$p1"
+  pruefe B26a test ! -e "$pin"
+  exec 6>&-
+  rc_p1=0
+  wait "$p1" || rc_p1=$?
+  pruefe B26b test "$rc_p1" = 0
+  pruefe B26c test "$(schluessel_fingerabdruck "$pin")" = "$(schluessel_fingerabdruck "$r/schluessel/release-ed25519.pub")"
+  rm -f "$t/barriere" "$t/barriere.da" "$t/pin.sik"
   mkdir -p /tmp/khli-test-nobody
   cp -r "$t/r1" /tmp/khli-test-nobody/r1
   chmod -R a+rX /tmp/khli-test-nobody
@@ -423,7 +870,7 @@ if [ "$(id -u)" = 0 ] && [ "$(cut -d. -f1 /etc/debian_version 2> /dev/null)" = 1
     fall B13 4 setpriv --reuid=65534 --regid=65534 --clear-groups bash /tmp/khli-test-nobody/r1/install.sh --quelle /tmp/khli-test-nobody/r1 --ohne-zweiten-kanal
     fall B14 0 setpriv --reuid=65534 --regid=65534 --clear-groups env TMPDIR=/tmp bash /tmp/khli-test-nobody/r1/install.sh --quelle /tmp/khli-test-nobody/r1 --nur-pruefen --ohne-zweiten-kanal
   fi
-  unset KHLI_TEST_AUFRUF
+  unset KHLI_TEST_AUFRUF KHLI_TEST_ZUSTAND KHLI_TEST_SPERRE
 else
   echo "== Teil B übersprungen (nur als root unter Debian 13 amd64 ohne PHP 5.6 dieses Projekts)"
 fi
