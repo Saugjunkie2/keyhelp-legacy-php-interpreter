@@ -1,5 +1,5 @@
 #!/bin/bash
-# khli-php56.sh - Version 0.4.17 (2026-11-26)
+# khli-php56.sh - Version 0.4.18 (2026-11-27)
 # Projekt keyhelp-legacy-php-interpreter: PHP 5.6 für KeyHelp unter Debian 13 (amd64).
 #
 # Installiert KeyHelps eigenen PHP-5.6-Interpreter für Debian 12 aus dem unveränderten Originalarchiv
@@ -20,7 +20,8 @@
 #   khli-php56.sh status
 #   khli-php56.sh uninstall [--pakete-behalten] [--trotz-domains] [--trotz-fremdem-ordner]
 #
-#   install    prüft zuerst beide Archive und ändert bei einem Fehler nichts
+#   install    prüft zuerst beide Archive; scheitert eine Prüfung, ändert er Interpreter, Pakete und Zustand
+#              nicht (angelegt sind dann nur Sperrdatei und Protokoll)
 #   update     ersetzt den Interpreter an Ort und Stelle wie KeyHelps Wartungsjob php-update; Pools,
 #              Zeitzone, Panel-Einstellungen und Protokolle bleiben, nur KeyHelps automatisches Update für
 #              5.6 schaltet update aus (vorher gesichert, ab 0.4.15); die 5.6-Websites sind dabei einige
@@ -30,15 +31,20 @@
 #              eine Sitzung ohne Terminal ab, kommt kein Signal: der Lauf geht zu Ende und schreibt weiter
 #              ins Protokoll; nach SIGKILL oder Stromausfall holt der nächste update den bisherigen Ordner
 #              zurück, wenn das Ziel fehlt, sonst bleibt er mit Warnung liegen, bis uninstall ihn entfernt;
-#              ab 0.4.16 nur, wenn der Dienst wirklich angehalten ist, und eine ältere Fassung über eine
-#              neuere nur mit --aelter-erlauben
-#   check      Dateien, Bibliotheken, Module, FPM-Konfiguration und Dienst; mit --cron nur Befunde
-#              (tägliche Prüfung über /etc/cron.d/khli-php56, cron schickt die Ausgabe an root); mit
-#              --module-merken gelten Module, die gegenüber dem letzten Aufbau jetzt fehlen, als gewollt
-#              abgeschaltet
+#              ab 0.4.18 baut dieser update danach in jedem Fall neu auf (TAUSCH=offen im Zustand), und
+#              liegen mehrere Reste mit bisherigem Ordner vor, bricht er ab, ohne einen zurückzulegen;
+#              getauscht wird nur, wenn kein Prozess des Dienstes mehr läuft (ab 0.4.18 über /proc erkannt,
+#              auch ohne PID-Datei), und eine ältere Fassung über eine neuere nur mit --aelter-erlauben
+#   check      Dateien, Verknüpfungen, Bibliotheken, Module, FPM-Konfiguration und Dienst; mit --cron nur
+#              Befunde (tägliche Prüfung über /etc/cron.d/khli-php56, cron schickt die Ausgabe an root); mit
+#              --module-merken (unter der Sperre) gelten Module, die gegenüber dem letzten Aufbau jetzt
+#              fehlen, als gewollt abgeschaltet
 #   uninstall  nur, wenn die geprüften Nutzungen fehlen (KeyHelps Domains, geplante Aufgaben und
-#              Standard-Interpreter, Pools, Crontabs, systemd-Units); andere Aufrufe von PHP 5.6, etwa aus
-#              eigenen Skripten, erkennt er nicht; sichert vorher etc/, config.ini und Protokolle
+#              Standard-Interpreter, Pools, Crontabs, systemd-Units; unmittelbar vor dem Eingriff ein zweites
+#              Mal); andere Aufrufe von PHP 5.6, etwa aus eigenen Skripten, erkennt er nicht; sichert vorher
+#              etc/, config.ini und Protokolle; hält den Dienst an und entfernt nichts, solange Prozesse aus
+#              dem Ordner laufen; bleiben Pakete stehen, bleiben Zustand und Prüfwerkzeug, und ein erneuter
+#              uninstall prüft alles neu und entfernt, was dann geht
 #   --ohne-keyhelp (install, update) nur für Tests in einer Chroot ohne KeyHelp
 #
 # Ohne --original lädt der Installer das Paket von KeyHelps Originalquelle und prüft den SHA-256.
@@ -54,6 +60,25 @@
 #       bricht ein Befehl unter set -e ab, endet der Lauf mit dessen Status, etwa 100 (apt-get) oder
 #       2 (tar, sort, dpkg-query; dann kein falscher Aufruf); seine Fehlermeldung steht im Protokoll
 #
+# 0.4.18: Befunde der Drittprüfung vom 27.11.2026 (docs/reviews/2026-11-27_bewertung-drittpruefung-0.4.17.md):
+#        Prozesse des Dienstes über /proc, auch ohne PID-Datei, mit Arbeitsprozessen und gelöschtem Programm;
+#        uninstall hält den Dienst vor KeyHelps uninstall.sh an, entfernt nichts, solange einer läuft, und
+#        prüft danach erneut; update prüft unmittelbar vor dem Umbenennen erneut (D-001, D-002); ohne Eintrag
+#        im apt-Protokoll gelten die geplanten Pakete eines Laufs nicht als eigene (D-006); bleiben Pakete
+#        stehen, bleiben Zustand (RUECKBAU=pakete_offen) und Prüfwerkzeug (D-007); TAUSCH=offen bis zur
+#        Bestätigung, Zustand zuletzt zurück, mehrere Reste mit bisherigem Ordner brechen ab (D-008);
+#        Nutzungssuche je Wurzel mit Exit 5 bei Lesefehler, zweite Prüfung vor dem Eingriff (D-009); check:
+#        ELF-Tabelle Pflicht, Ziele der Verknüpfungen, SHA-256 des Manifests im Zustand (D-020), FPM mit
+#        Exit-Code und genauem Fall ohne Pools, php -m einmal (D-021), Hinweis ohne Modulliste (D-030);
+#        Modullisten in der Rücknahme (D-022); zustand_setzen in einem Durchgang mit Probe (D-023); check
+#        --module-merken unter der Sperre, leichter Zweig schreibt die Fassung vor dem Werkzeug (D-024);
+#        ldd-Fehler an anderen Interpretern verhindert das Entfernen, php-cgi und phpdbg, Halt und Markierung
+#        vor dem Purge neu (D-025); strengere Archivprüfung (D-026); Download mit gleichen Grenzen für curl
+#        und wget (D-027); Rückbau an Gerät und Inode des Ordners gebunden, Startskript und Verknüpfung nur
+#        mit Verweis auf das Ziel entfernt (D-034); Reste erst nach der Eingabeprüfung, ohne xz ein anderer
+#        Ergänzungssatz Exit 4 (D-035); Testschalter KHLI_TEST_VOR_APT, KHLI_TEST_NACH_ANHALTEN,
+#        KHLI_TEST_NACH_SICHERUNG, KHLI_TEST_VOR_UNINSTALL_SH, KHLI_TEST_ZUSTAND, KHLI_TEST_SIGNAL=KILL,
+#        Testabbrüche nach_modulliste, vor_zustand und leicht_werkzeug
 # 0.4.17: Befunde der unabhängigen Gegenprüfung vom 26.11.2026 (docs/reviews/2026-11-26_gegenpruefung-
 #        drittpruefung.md): die Modulliste entsteht nur noch bei einem Aufbau aus dem Originalarchiv
 #        (install, voller Zweig von update), check --module-merken hält nur Module als gewollt
@@ -172,7 +197,7 @@ umask 022
 export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-KHLI_VERSION=0.4.17
+KHLI_VERSION=0.4.18
 PHP_KURZ=56
 PHP_VER=5.6
 ZIEL=/opt/keyhelp/php/$PHP_VER
@@ -205,6 +230,12 @@ PAKETE_BASIS="libmcrypt4 libmemcached11t64 libcurl4t64 libgmp10 libjpeg62-turbo 
 PAKETE_WIE_DEBIAN12="fonts-urw-base35 libheif-plugin-x265 libheif-plugin-aomenc"
 # apt wartet bis zu zehn Minuten auf die Paketsperre, etwa während KeyHelps eigener Wartung
 APT=(apt-get -q -o DPkg::Lock::Timeout=600)
+# Download des Originalpakets (etwa 76 MB): dieselbe Größen- und Zeitgrenze für curl und wget (0.4.18, D-027)
+DOWNLOAD_MAX_BYTE=268435456
+DOWNLOAD_MAX_SEKUNDEN=600
+# Dateien im Zustand, die update vor dem Tausch festhält und die Rücknahme zurücklegt, samt dem Vermerk, dass
+# es sie nicht gab (0.4.18, D-022, D-020)
+ZUSTAND_DATEIEN_TAUSCH="module.txt module-ohne.txt verknuepfungen.tsv"
 
 SKRIPT=$(readlink -f "${BASH_SOURCE[0]}")
 hier=$(dirname "$SKRIPT")
@@ -218,6 +249,13 @@ ORIGINAL_DATEI=""
 ERGAENZUNG_DATEI=""
 ERGAENZUNG_SHA_IST=""
 ERG_ARCHIV_GEPRUEFT=0
+# SHA-256 des Manifests aus dem geprüften Ergänzungssatz (0.4.18, D-020); leer, solange xz fehlt
+MANIFEST_SOLL=""
+# install und der volle Zweig von update schreiben nach ihrer Prüfung die Modulliste; check nennt deren Fehlen
+# dann nicht (0.4.18, D-030)
+MODULLISTE_FOLGT=0
+# Treffer der Nutzungssuche in Crontabs und systemd-Units (0.4.18, D-009)
+NUTZUNG_TREFFER=""
 # Phase des Tauschs in update: leer, angehalten (Dienst gestoppt, Ordner noch alt), getauscht
 TAUSCH_PHASE=""
 LIEF=0
@@ -259,6 +297,18 @@ fpm_laeuft() {
   [ "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" = "$ZIEL/sbin/$DIENST" ]
 }
 
+fpm_pids() {
+  # PIDs aller Prozesse, deren Programm $1 ist (ohne Angabe der FPM des Ziels): Haupt- und Arbeitsprozesse,
+  # auch ohne PID-Datei und auch, wenn die Programmdatei schon gelöscht ist (Linux hängt dann " (deleted)"
+  # an), durch Leerzeichen getrennt. Nur zum Erkennen, nie zum Beenden (0.4.18, D-001, D-002)
+  local soll=${1:-$ZIEL/sbin/$DIENST} p exe aus=""
+  for p in /proc/[0-9]*; do
+    exe=$(readlink "$p/exe" 2>/dev/null) || continue
+    case "$exe" in "$soll"|"$soll (deleted)") aus="$aus${aus:+ }${p#/proc/}" ;; esac
+  done
+  printf '%s' "$aus"
+}
+
 pools_da() { compgen -G "$ZIEL/etc/php-fpm.d/*.conf" > /dev/null; }
 
 ohne_signale() {
@@ -276,16 +326,23 @@ dienst_befehl() {
 dienst_anhalten() {
   # KeyHelps Startskript erkennt den Prozess an seinem Programmpfad; deshalb vor jedem Tausch. Ab 0.4.16
   # Rückgabe 1, wenn der Dienst nach dem Anhalten noch läuft: gewartet wird bis zu zehn Sekunden nach der
-  # Uhr (F-008); ab 0.4.17 auch, wenn das Startskript fehlt und der Dienst trotzdem läuft (G-07)
+  # Uhr (F-008); ab 0.4.17 auch, wenn das Startskript fehlt und der Dienst trotzdem läuft (G-07). Ab 0.4.18
+  # zählt jeder Prozess aus $ZIEL/sbin/$DIENST, auch ohne PID-Datei, als Arbeitsprozess oder mit gelöschtem
+  # Programm (fpm_pids); die Warnung nennt die PIDs (D-002)
+  local pids
   if [ ! -x "/etc/init.d/$DIENST" ]; then
-    fpm_laeuft || return 0
-    meldung "Warnung: /etc/init.d/$DIENST fehlt, der Dienst läuft aber; über das Startskript lässt er sich nicht anhalten"
+    pids=$(fpm_pids)
+    [ -n "$pids" ] || return 0
+    meldung "Warnung: /etc/init.d/$DIENST fehlt, Prozesse von $DIENST laufen aber (PID $pids); über das Startskript lässt er sich nicht anhalten"
     return 1
   fi
   if ! test_stopp_scheitert; then dienst_befehl stop > /dev/null 2>&1 9>&- || true; fi
   local ende=$((SECONDS + 10))
-  while fpm_laeuft; do
-    [ "$SECONDS" -lt "$ende" ] || return 1
+  while pids=$(fpm_pids); [ -n "$pids" ]; do
+    if [ "$SECONDS" -ge "$ende" ]; then
+      meldung "Warnung: nach dem Anhalten laufen noch Prozesse von $DIENST (PID $pids)"
+      return 1
+    fi
     sleep 1 || true
   done
   return 0
@@ -309,14 +366,17 @@ dienst_neu_starten() {
 fpm_beenden() {
   # beendet den Hauptprozess des Dienstes aus der PID-Datei, nur wenn er aus $ZIEL läuft (fpm_laeuft prüft
   # den Programmpfad); für die Rücknahme, wenn service stop nicht wirkte (0.4.17, G-08). Rückgabe 1, wenn
-  # er nach zehn Sekunden noch läuft
+  # er nach zehn Sekunden noch läuft; ab 0.4.18 auch, wenn dann noch ein anderer Prozess aus
+  # $ZIEL/sbin/$DIENST läuft, etwa ein verwaister Arbeitsprozess (D-002). Beendet wird weiter nur der
+  # Hauptprozess aus der PID-Datei
   local pid
-  fpm_laeuft || return 0
-  pid=$(cat "$PIDDATEI" 2>/dev/null) || return 1
-  meldung "beende den Hauptprozess $pid von $DIENST (aus $ZIEL)"
-  kill -TERM "$pid" 2>/dev/null || true
+  if fpm_laeuft; then
+    pid=$(cat "$PIDDATEI" 2>/dev/null) || return 1
+    meldung "beende den Hauptprozess $pid von $DIENST (aus $ZIEL)"
+    kill -TERM "$pid" 2>/dev/null || true
+  fi
   local ende=$((SECONDS + 10))
-  while fpm_laeuft; do
+  while fpm_laeuft || [ -n "$(fpm_pids)" ]; do
     [ "$SECONDS" -lt "$ende" ] || return 1
     sleep 1 || true
   done
@@ -367,6 +427,32 @@ test_apt_entfernt() {
   { [ "$OHNE_KEYHELP" = 1 ] || [ "$(zustand_wert OHNE_KEYHELP)" = 1 ]; } && ! keyhelp_da && [ "${KHLI_TEST_APT:-}" = entfernen ]
 }
 
+test_schritt() {
+  # nur im Testmodus ohne KeyHelp: führt den Befehl aus der Umgebungsvariablen $1 aus, um einen Wettlauf mit
+  # einem anderen Lauf nachzustellen (0.4.18): KHLI_TEST_VOR_APT unmittelbar vor dem echten apt-Lauf (D-006),
+  # KHLI_TEST_NACH_ANHALTEN in update nach dem Anhalten des Dienstes (D-002), KHLI_TEST_NACH_SICHERUNG in
+  # uninstall vor der zweiten Prüfung der Nutzung (D-009), KHLI_TEST_VOR_UNINSTALL_SH in uninstall unmittelbar
+  # vor KeyHelps uninstall.sh (D-001)
+  local befehl=${!1:-}
+  [ -n "$befehl" ] || return 0
+  { [ "$OHNE_KEYHELP" = 1 ] || [ "$(zustand_wert OHNE_KEYHELP)" = 1 ]; } && ! keyhelp_da || return 0
+  meldung "Testschritt $1: $befehl"
+  bash -c "$befehl" 9>&- || meldung "Testschritt endete mit einem Fehler"
+  return 0
+}
+
+test_zustand_scheitert() {
+  # nur im Testmodus ohne KeyHelp: zustand_setzen scheitert beim Anhängen, wenn einer der Schlüssel in "$@"
+  # KHLI_TEST_ZUSTAND ist; das Anhängen geht dann nach /dev/full wie bei einem Schreibfehler (0.4.18, D-023)
+  [ -n "${KHLI_TEST_ZUSTAND:-}" ] || return 1
+  { [ "$OHNE_KEYHELP" = 1 ] || [ "$(zustand_wert OHNE_KEYHELP)" = 1 ]; } && ! keyhelp_da || return 1
+  local paar
+  for paar in "$@"; do
+    if [ "${paar%%=*}" = "$KHLI_TEST_ZUSTAND" ]; then return 0; fi
+  done
+  return 1
+}
+
 test_eingabe_tauschen() {
   # nur im Testmodus ohne KeyHelp: nach der Prüfung werden die angegebenen Dateien (Originalpaket, ab 0.4.17
   # auch Ergänzungssatz) überschrieben; der Lauf muss mit seinen Kopien weitergehen (0.4.16, F-013)
@@ -390,29 +476,35 @@ test_zweites_signal() {
 }
 
 zuruecknehmen_ablauf() {
-  # Stand vor dem Tausch wiederherstellen (Ordner, Zustand, ELF-Tabelle) und den Dienst starten, wenn
-  # er lief oder KeyHelp Pools angelegt hat; aus dem Fehlerzweig von update und aus der EXIT-Falle
-  # (Abbruch durch Fehler unter set -e oder Signal). Die Phase bleibt gesetzt, bis alles zurück ist.
-  # Rückgabe 1, wenn ein Ordner nicht zurückgelegt werden konnte; ARBEIT2 bleibt dann stehen.
+  # Stand vor dem Tausch wiederherstellen (Ordner, ELF-Tabelle, Prüfwerkzeug, Cron-Datei, Modullisten,
+  # Zustand) und den Dienst starten, wenn er lief oder KeyHelp Pools angelegt hat; aus dem Fehlerzweig von
+  # update und aus der EXIT-Falle (Abbruch durch Fehler unter set -e oder Signal). Die Phase bleibt gesetzt,
+  # bis alles zurück ist. Rückgabe 1, wenn ein Ordner nicht zurückgelegt werden konnte; ARBEIT2 bleibt dann
+  # stehen. Ab 0.4.18 kommt der Zustand als Letztes zurück: endet die Rücknahme hart, bleibt TAUSCH=offen
+  # stehen, und der nächste update baut neu auf (D-008)
   [ -n "$TAUSCH_PHASE" ] || return 0
   signale_vermerken
   IN_RUECKNAHME=1
   RUECKNAHME_LIEF=1
+  local z="Zustand fehlerhaft"
   if [ "$VORHER_FEHLTE" = 1 ]; then
-    # es gab keinen bisherigen Ordner (I-28): der neu aufgebaute bleibt, der Zustand sagt fehlerhaft
-    zustand_setzen STATUS=fehlerhaft || true
-    meldung "kein bisheriger Ordner (er fehlte schon vor dem update); der neu aufgebaute bleibt, Zustand fehlerhaft; 'update --neu-aufbauen' oder 'uninstall'"
+    # es gab keinen bisherigen Ordner (I-28): der neu aufgebaute bleibt, der Zustand sagt fehlerhaft; ab 0.4.18
+    # ohne diese Behauptung, wenn das Schreiben scheitert (D-023)
+    zustand_setzen STATUS=fehlerhaft || z="STATUS=fehlerhaft nicht geschrieben, der Zustand zeigt den Stand nicht richtig"
+    meldung "kein bisheriger Ordner (er fehlte schon vor dem update); der neu aufgebaute bleibt, $z; 'update --neu-aufbauen' oder 'uninstall'"
     TAUSCH_PHASE=""
     return 0
   fi
-  local unvollstaendig=""
+  local unvollstaendig="" pids f
   if [ -n "$ARBEIT2" ] && [ -d "$ARBEIT2/alt" ]; then
     if [ -e "$ZIEL" ]; then
       # ab 0.4.17: wirkt service stop nicht, wird der Hauptprozess aus der PID-Datei beendet, solange er
       # noch aus $ZIEL läuft (nach dem Beiseitelegen erkennt ihn fpm_laeuft nicht mehr); läuft er dann
-      # immer noch, bleibt der Arbeitsordner samt neuem Ordner zur Untersuchung (G-08)
+      # immer noch, bleibt der Arbeitsordner samt neuem Ordner zur Untersuchung (G-08); ab 0.4.18 mit
+      # den PIDs aller Prozesse aus dem neuen Ordner (D-002)
       if ! dienst_anhalten && ! fpm_beenden; then
-        meldung "Warnung: $DIENST läuft nach dem Anhalten noch (aus dem neuen Ordner)"
+        pids=$(fpm_pids)
+        meldung "Warnung: $DIENST läuft nach dem Anhalten noch (aus dem neuen Ordner${pids:+, PID $pids})"
         unvollstaendig="$unvollstaendig Anhalten"
         ARBEIT2_BEHALTEN=1
       fi
@@ -428,10 +520,8 @@ zuruecknehmen_ablauf() {
     fi
   fi
   # ab 0.4.16 zählt jeder dieser Schritte: nur wenn alle gelingen, ist der bisherige Stand wiederhergestellt
-  # (F-007); scheitert Zustand oder ELF-Tabelle, bleibt der Arbeitsordner mit ihren Sicherungen stehen
-  if [ -n "$ARBEIT2" ] && [ -f "$ARBEIT2/zustand-alt.env" ]; then
-    ohne_signale cp "$ARBEIT2/zustand-alt.env" "$ZUSTAND/zustand.env" || { unvollstaendig="$unvollstaendig Zustand"; ARBEIT2_BEHALTEN=1; }
-  fi
+  # (F-007); scheitert Zustand oder ELF-Tabelle, bleibt der Arbeitsordner mit ihren Sicherungen stehen. Der
+  # Zustand kommt ab 0.4.18 erst nach dem Dienst (D-008, siehe unten)
   if [ -n "$ARBEIT2" ] && [ -f "$ARBEIT2/elf-alt.tsv" ]; then
     ohne_signale cp "$ARBEIT2/elf-alt.tsv" "$ZUSTAND/elf-aenderungen.tsv" || { unvollstaendig="$unvollstaendig ELF-Tabelle"; ARBEIT2_BEHALTEN=1; }
   fi
@@ -447,16 +537,28 @@ zuruecknehmen_ablauf() {
   elif [ -n "$ARBEIT2" ] && [ -e "$ARBEIT2/cron-neu" ]; then
     ohne_signale rm -f "$CRON" || unvollstaendig="$unvollstaendig Cron-Datei"
   fi
+  # ab 0.4.18 auch die Modullisten und die Tabelle der Verknüpfungen; was es vorher nicht gab, wird entfernt
+  # (D-022, D-020)
+  if [ -n "$ARBEIT2" ]; then
+    for f in $ZUSTAND_DATEIEN_TAUSCH; do
+      zustandsdatei_zuruecklegen "$f" || { unvollstaendig="$unvollstaendig $f"; ARBEIT2_BEHALTEN=1; }
+    done
+  fi
   if [ "$LIEF" = 1 ] || pools_da; then
     if test_ruecknahme_dienst_scheitert || ! dienst_neu_starten; then
       meldung "Warnung: $DIENST startet auch mit dem bisherigen Ordner nicht; Abhilfe: systemctl restart $DIENST"
       unvollstaendig="$unvollstaendig Dienst"
     fi
   fi
+  # der Zustand als Letztes (0.4.18, D-008): bis hierher steht TAUSCH=offen darin, danach der Stand vor dem update
+  testabbruch vor_zustand
+  if [ -n "$ARBEIT2" ] && [ -f "$ARBEIT2/zustand-alt.env" ]; then
+    ohne_signale cp "$ARBEIT2/zustand-alt.env" "$ZUSTAND/zustand.env" || { unvollstaendig="$unvollstaendig Zustand"; ARBEIT2_BEHALTEN=1; }
+  fi
   TAUSCH_PHASE=""
   if [ -n "$unvollstaendig" ]; then
-    zustand_setzen STATUS=fehlerhaft || true
-    meldung "bisheriger Ordner zurückgelegt, aber nicht vollständig wiederhergestellt:$unvollstaendig; Zustand fehlerhaft; 'khli-php56 check' zeigt den Stand, 'update --neu-aufbauen' baut neu auf"
+    zustand_setzen STATUS=fehlerhaft || z="STATUS=fehlerhaft nicht geschrieben, der Zustand zeigt den Stand nicht richtig"
+    meldung "bisheriger Ordner zurückgelegt, aber nicht vollständig wiederhergestellt:$unvollstaendig; $z; 'khli-php56 check' zeigt den Stand, 'update --neu-aufbauen' baut neu auf"
     return 1
   fi
   meldung "bisheriger Stand wiederhergestellt"
@@ -469,11 +571,32 @@ ruecknahme_gescheitert() {
   # dem Ordner, der jetzt am Ziel liegt, wird der Dienst wenigstens versucht (I-33)
   ARBEIT2=""
   TAUSCH_PHASE=""
-  zustand_setzen STATUS=fehlerhaft || true
+  local z="Zustand fehlerhaft"
+  zustand_setzen STATUS=fehlerhaft || z="STATUS=fehlerhaft nicht geschrieben, der Zustand zeigt den Stand nicht richtig"
   if [ -e "$ZIEL" ] && { [ "$LIEF" = 1 ] || pools_da; }; then
     if dienst_neu_starten; then meldung "Dienst $DIENST läuft mit dem Ordner, der jetzt unter $ZIEL liegt"; else meldung "Warnung: Dienst $DIENST läuft nicht"; fi
   fi
-  meldung "Zustand fehlerhaft; bitte prüfen ('khli-php56 check') und 'update --neu-aufbauen' ausführen"
+  meldung "$z; bitte prüfen ('khli-php56 check') und 'update --neu-aufbauen' ausführen"
+}
+
+zustandsdateien_merken() {
+  # vor dem Tausch eines update: die Dateien aus ZUSTAND_DATEIEN_TAUSCH nach $ARBEIT2, oder ein Vermerk, dass
+  # es sie nicht gab; die Rücknahme legt sie zurück oder entfernt sie (0.4.18, D-022, D-020)
+  local f
+  for f in $ZUSTAND_DATEIEN_TAUSCH; do
+    if [ -f "$ZUSTAND/$f" ]; then cp -a "$ZUSTAND/$f" "$ARBEIT2/$f.alt"; else : > "$ARBEIT2/$f.fehlte"; fi
+  done
+}
+
+zustandsdatei_zuruecklegen() {
+  # $1 Name: legt die Datei aus dem Schnappschuss zurück oder entfernt sie, wenn es sie vorher nicht gab; ohne
+  # Schnappschuss (Arbeitsordner einer Fassung vor 0.4.18) bleibt sie, wie sie ist. Rückgabe 1 bei einem Fehler
+  local f=$1
+  if [ -f "$ARBEIT2/$f.alt" ]; then
+    ohne_signale cp -a "$ARBEIT2/$f.alt" "$ZUSTAND/$f"
+  elif [ -e "$ARBEIT2/$f.fehlte" ]; then
+    ohne_signale rm -f "$ZUSTAND/$f"
+  fi
 }
 
 aufraeumen() {
@@ -519,12 +642,15 @@ testabbruch() {
   # KHLI_TEST_SIGNAL: TERM (Standard, nur an diesen Prozess), HUP-GRUPPE (nach einer Sekunde an die
   # ganze Prozessgruppe, wie beim Abbruch einer SSH-Sitzung mit Terminal; der Leser der Ausgabe kann
   # vorher enden) oder HUP-GRUPPE-WIEDERHOLT (zwei Sekunden lang alle 0,1 Sekunden im Hintergrund,
-  # während der Lauf weitergeht, so dass auch Kindprozesse der Rücknahme getroffen werden)
+  # während der Lauf weitergeht, so dass auch Kindprozesse der Rücknahme getroffen werden); ab 0.4.18 KILL:
+  # endet wie nach SIGKILL ohne EXIT-Falle, also ohne Rücknahme und Aufräumen, mit Exit 137 (nachgestellt
+  # ohne Signal, D-008)
   if { [ "$OHNE_KEYHELP" = 1 ] || [ "$(zustand_wert OHNE_KEYHELP)" = 1 ]; } && ! keyhelp_da && [ "${KHLI_TEST_ABBRUCH:-}" = "$1" ]; then
     meldung "Testabbruch an der Stelle $1"
     case "${KHLI_TEST_SIGNAL:-TERM}" in
       HUP-GRUPPE) sleep 1; kill -HUP 0; sleep 5 ;;
       HUP-GRUPPE-WIEDERHOLT) ( trap '' HUP; exec 9>&-; i=0; while [ $i -lt 20 ]; do sleep 0.1; kill -HUP 0 2>/dev/null; i=$((i + 1)); done ) & ;;
+      KILL) trap - EXIT HUP INT PIPE TERM; exit 137 ;;
       *) kill -TERM $$; sleep 5 ;;
     esac
   fi
@@ -581,19 +707,55 @@ voraussetzungen() {
 }
 
 zustand_setzen() {
-  # zustand_setzen SCHLUESSEL=wert ...: ersetzt oder ergänzt Zeilen in zustand.env
-  local paar k
-  touch "$ZUSTAND/zustand.env"
+  # zustand_setzen SCHLUESSEL=wert ...: ersetzt oder ergänzt Zeilen in zustand.env. Ab 0.4.18 alle Schlüssel in
+  # einem Durchgang mit genau einem mv am Ende; jeder Schritt hat eine eigene Prüfung, auch unter einer
+  # Bedingung, in der set -e nicht wirkt, und vor dem mv zählt eine Probe die Zeilen (D-023). Rückgabe 1, wenn
+  # etwas scheitert; zustand.env bleibt dann unverändert. Alle Schritte laufen in einer Teilshell, die HUP, INT
+  # und TERM ignoriert, wie bisher grep und mv: ein vorzeitig beendetes grep ließe sonst einen Zustand mit nur
+  # einer Zeile zurück (I-36), eine beendete Probe den Wert ungeschrieben. Trifft ein Signal die Teilshell vor
+  # ihrem trap '' (Exit 129, 130, 141 oder 143), hat sie nichts geschrieben; dann noch einmal, höchstens zehnmal
+  # (unter wiederholtem HUP an die Gruppe in WSL beobachtet)
+  local paar k muster="" ziel=$ZUSTAND/.zustand.neu versuch=0 rc
+  [ $# -gt 0 ] || return 0
   for paar in "$@"; do
     k=${paar%%=*}
-    # grep und mv taub für Signale: ein vorzeitig beendetes grep ließe sonst einen Zustand mit nur
-    # einer Zeile zurück (I-36); Status 1 heißt nur „keine andere Zeile", ab 2 ist es ein Fehler
-    local rc=0
-    ohne_signale grep -v "^$k=" "$ZUSTAND/zustand.env" > "$ZUSTAND/.zustand.neu" || rc=$?
-    if [ "$rc" -gt 1 ]; then meldung "Warnung: Zustand nicht geschrieben ($k)"; rm -f "$ZUSTAND/.zustand.neu"; return 1; fi
-    printf '%s\n' "$paar" >> "$ZUSTAND/.zustand.neu"
-    ohne_signale mv "$ZUSTAND/.zustand.neu" "$ZUSTAND/zustand.env"
+    if [ "$k" = "$paar" ] || ! [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+      meldung "Warnung: Zustand nicht geschrieben (ungültiger Eintrag $paar)"; return 1
+    fi
+    muster="$muster${muster:+|}$k"
   done
+  if test_zustand_scheitert "$@"; then ziel=/dev/full; fi
+  while :; do
+    rc=0
+    ( trap '' HUP INT TERM; zustand_schreiben "$muster" "$ziel" "$@" ) || rc=$?
+    case "$rc" in
+      0) return 0 ;;
+      129|130|141|143) versuch=$((versuch + 1)); [ "$versuch" -lt 10 ] || break ;;
+      *) break ;;
+    esac
+  done
+  meldung "Warnung: Zustand nicht geschrieben ($muster)"
+  rm -f "$ZUSTAND/.zustand.neu"
+  return 1
+}
+
+zustand_schreiben() {
+  # Teil von zustand_setzen in dessen signaltauber Teilshell: $1 Muster der Schlüssel, $2 Ziel des Anhängens
+  # (sonst .zustand.neu, im Test /dev/full), Rest die Paare. Status 1 von grep heißt nur „keine andere Zeile",
+  # ab 2 ist es ein Fehler; Rückgabe 1 bei jedem Fehler, auch wenn die Probe nicht stimmt
+  local muster=$1 ziel=$2 neu=$ZUSTAND/.zustand.neu rc=0 alt=0 ist
+  shift 2
+  { rm -f "$neu" && : > "$neu"; } 2>/dev/null || return 1
+  if [ -f "$ZUSTAND/zustand.env" ]; then
+    grep -vE "^($muster)=" "$ZUSTAND/zustand.env" >> "$neu" || rc=$?
+    [ "$rc" -le 1 ] || return 1
+    alt=$(grep -cvE "^($muster)=" "$ZUSTAND/zustand.env" || true)
+  fi
+  printf '%s\n' "$@" >> "$ziel" || return 1
+  ist=$(grep -c '' "$neu" || true)
+  [ "$ist" = "$((alt + $#))" ] || { printf 'khli-php56: Probe des Zustands: %s statt %s Zeilen\n' "$ist" "$((alt + $#))" >&2; return 1; }
+  [ "$(tail -n "$#" "$neu")" = "$(printf '%s\n' "$@")" ] || return 1
+  mv -f "$neu" "$ZUSTAND/zustand.env"
 }
 zustand_wert() { sed -n "s/^$1=//p" "$ZUSTAND/zustand.env" 2>/dev/null | tail -n 1; }
 
@@ -609,26 +771,71 @@ archiv_pruefen() {
   # Nur Einträge unter dem erwarteten Ordner und seinen Elternordnern, keine absoluten Pfade, kein ..,
   # Verknüpfungen nur innerhalb des Ordners. Die Listen stehen in Variablen: grep -q am Ende einer
   # Pipe beendet sie früh, tar bekommt SIGPIPE, und unter pipefail gälte der Treffer als nicht gefunden.
-  local datei=$1 wurzel=$2 komp=$3 erlaubt teil liste lang aussen art name ziel basis
+  # Ab 0.4.18 (D-026) außerdem: nur Namen aus [A-Za-z0-9._+@/-], keine doppelten Namen, nur Dateien, Ordner
+  # und symbolische Verknüpfungen (keine harten Verknüpfungen, Geräte oder FIFOs), kein Eintrag unter einer
+  # Verknüpfung, und das Ziel einer Verknüpfung wird Teil für Teil vom Ordner der Verknüpfung aus geprüft: es
+  # verlässt $wurzel/ nie, auch nicht zwischendurch, und nach einer anderen Verknüpfung folgt kein .. mehr
+  # (dort ginge der echte Weg anders als der lexikalische). Bis 0.4.17 ließ realpath mit dem festen Hilfsnamen
+  # /khli-pruefung einen Weg über die Archivwurzel zurück in den Ordner zu
+  local datei=$1 wurzel=$2 komp=$3 erlaubt teil liste lang aussen verkn name ziel n tiefe pfad durch
+  local -A verknuepft=()
+  local -a teile=() wteile=()
   erlaubt="^$(re_maskieren "$wurzel")(/|\$)"
   teil=$wurzel
   while [[ "$teil" == */* ]]; do teil=${teil%/*}; erlaubt="$erlaubt|^$(re_maskieren "$teil")/?\$"; done
   liste=$(tar -t"$komp"f "$datei") || fehler "$datei ist kein lesbares Archiv" 3
   [ -n "$liste" ] || fehler "$datei ist leer" 3
+  aussen=$(grep -vE '^[A-Za-z0-9._+@/-]+$' <<< "$liste" || true)
+  [ -z "$aussen" ] || fehler "$datei enthält Namen mit unzulässigen Zeichen, etwa $(head -n 1 <<< "$aussen" | cut -c1-200)" 3
   aussen=$(grep -vE "$erlaubt" <<< "$liste" || true)
   [ -z "$aussen" ] || fehler "$datei enthält Pfade außerhalb von $wurzel/, etwa $(head -n 1 <<< "$aussen")" 3
   if grep -qE '(^|/)\.\.(/|$)' <<< "$liste"; then fehler "$datei enthält Pfade mit .." 3; fi
+  aussen=$(sed 's:/*$::' <<< "$liste" | LC_ALL=C sort | uniq -d | head -n 1)
+  [ -z "$aussen" ] || fehler "$datei enthält doppelte Namen, etwa $aussen" 3
   lang=$(tar -tv"$komp"f "$datei") || fehler "$datei ist kein lesbares Archiv" 3
-  while IFS=$'\t' read -r art name ziel; do
-    [ -n "$art" ] || continue
+  [ "$(grep -c '' <<< "$lang")" = "$(grep -c '' <<< "$liste")" ] || fehler "$datei: die beiden Auflistungen von tar passen nicht zueinander" 3
+  aussen=$(grep -v '^[-dl]' <<< "$lang" || true)
+  [ -z "$aussen" ] || fehler "$datei enthält andere Einträge als Dateien, Ordner und symbolische Verknüpfungen, etwa $(head -n 1 <<< "$aussen" | cut -c1-200)" 3
+  # Name und Ziel jeder symbolischen Verknüpfung; Namen haben nach der Prüfung oben kein Leerzeichen, deshalb
+  # trennt das erste " -> " eindeutig
+  verkn=$(awk '/^l/ { i = index($0, " -> "); if (i == 0) { print "?\t" $0; next } n = split(substr($0, 1, i - 1), f, " "); print f[n] "\t" substr($0, i + 4) }' <<< "$lang")
+  while IFS=$'\t' read -r name ziel; do
+    [ -n "$name" ] || continue
+    [ "$name" != "?" ] || fehler "$datei: Verknüpfung nicht lesbar ($(cut -c1-200 <<< "$ziel"))" 3
+    verknuepft[$name]=1
+  done <<< "$verkn"
+  # kein Eintrag unter einer Verknüpfung: der Weg dorthin ginge beim Entpacken durch sie hindurch
+  while IFS= read -r n; do
+    n=${n%/}
+    teil=$n
+    while [[ "$teil" == */* ]]; do
+      teil=${teil%/*}
+      [ -z "${verknuepft[$teil]:-}" ] || fehler "$datei: $n liegt unter der Verknüpfung $teil" 3
+    done
+  done <<< "$liste"
+  IFS=/ read -r -a wteile <<< "$wurzel"
+  while IFS=$'\t' read -r name ziel; do
+    [ -n "$name" ] || continue
+    case "$name" in "$wurzel"/*) ;; *) fehler "$datei: Verknüpfung $name liegt nicht unter $wurzel/" 3 ;; esac
     case "$ziel" in /*) fehler "$datei: Verknüpfung $name zeigt auf den absoluten Pfad $ziel" 3 ;; esac
-    # symbolische Verknüpfungen gelten relativ zu ihrem Ordner, harte relativ zur Archivwurzel
-    if [ "$art" = l ]; then basis=/khli-pruefung/$(dirname "$name"); else basis=/khli-pruefung; fi
-    case "$(realpath -m -s "$basis/$ziel")/" in
-      "/khli-pruefung/$wurzel/"*) ;;
-      *) fehler "$datei: Verknüpfung $name zeigt aus $wurzel/ hinaus ($ziel)" 3 ;;
-    esac
-  done < <(awk '/^[lh]/ { t = (substr($0, 1, 1) == "l") ? " -> " : " link to "; i = index($0, t); if (i == 0) next; n = split(substr($0, 1, i - 1), f, " "); print substr($0, 1, 1) "\t" f[n] "\t" substr($0, i + length(t)) }' <<< "$lang")
+    [[ "$ziel" =~ ^[A-Za-z0-9._+@/-]+$ ]] || fehler "$datei: Verknüpfung $name hat ein Ziel mit unzulässigen Zeichen" 3
+    pfad=${name%/*}
+    IFS=/ read -r -a teile <<< "$pfad"
+    tiefe=$(( ${#teile[@]} - ${#wteile[@]} ))
+    durch=0
+    IFS=/ read -r -a teile <<< "$ziel"
+    for teil in "${teile[@]}"; do
+      case "$teil" in
+        ""|.) ;;
+        ..)
+          { [ "$durch" = 0 ] && [ "$tiefe" -gt 0 ]; } || fehler "$datei: Verknüpfung $name zeigt aus $wurzel/ hinaus ($ziel)" 3
+          tiefe=$((tiefe - 1)); pfad=${pfad%/*} ;;
+        *)
+          tiefe=$((tiefe + 1)); pfad=$pfad/$teil
+          [ -z "${verknuepft[$pfad]:-}" ] || durch=1 ;;
+      esac
+    done
+  done <<< "$verkn"
 }
 
 # installiert heißt: Zustand installed, gleich ob gewünscht (install) oder gehalten (hold)
@@ -685,6 +892,7 @@ pakete_installieren() {
   installiert_liste > "$ZUSTAND/.vorher"
   manuell_liste > "$ZUSTAND/.manuell-vorher-lauf"
   lauf="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  test_schritt KHLI_TEST_VOR_APT
   # shellcheck disable=SC2086
   "${APT[@]}" -o "Khli::Lauf=$lauf" install -y --no-remove --no-install-recommends $fehlt 9>&-
   testabbruch nach_apt
@@ -700,10 +908,16 @@ pakete_installieren() {
     fi
     awk '$2 == "manuell" {print $1}' <<< "$eigen" >> "$ZUSTAND/manuell-nachher.txt"
   else
-    # kein Eintrag im apt-Protokoll: wie bis 0.4.0 über den Vergleich vorher und nachher
-    meldung "Hinweis: kein Eintrag dieses Laufs im apt-Protokoll; eigene Pakete über den Vergleich vorher und nachher"
-    installiert_liste | comm -13 "$ZUSTAND/.vorher" - | comm -12 - <(printf '%s\n' "$geplant") >> "$ZUSTAND/pakete-neu.txt"
-    manuell_liste | comm -13 "$ZUSTAND/.manuell-vorher-lauf" - | comm -12 - <(printf '%s\n' "$geplant") >> "$ZUSTAND/manuell-nachher.txt"
+    # kein Eintrag dieses Laufs im apt-Protokoll: er hat nichts installiert, oder das Protokoll ist nicht lesbar;
+    # beides belegt keinen Besitz. Ab 0.4.18 gilt deshalb nichts von dem, was er geplant hatte, als eigenes; bis
+    # 0.4.17 zählte hier der Vergleich vorher und nachher, und ein Paket, das ein anderer Lauf in der Wartezeit
+    # auf die Paketsperre installiert hatte, galt samt Markierung als eigenes (D-006, Teil A)
+    printf '%s\n' "$geplant" | grep -v '^$' > "$ZUSTAND/.fremd-geplant" || true
+    if [ -s "$ZUSTAND/.fremd-geplant" ]; then
+      comm -23 "$ZUSTAND/pakete-geplant.txt" "$ZUSTAND/.fremd-geplant" > "$ZUSTAND/.liste"; mv "$ZUSTAND/.liste" "$ZUSTAND/pakete-geplant.txt"
+      comm -23 "$ZUSTAND/manuell-nachher.txt" "$ZUSTAND/.fremd-geplant" > "$ZUSTAND/.liste"; mv "$ZUSTAND/.liste" "$ZUSTAND/manuell-nachher.txt"
+      meldung "Hinweis: kein Eintrag dieses Laufs im apt-Protokoll; geplant, aber nicht als eigene geführt (uninstall lässt sie stehen): $(tr '\n' ' ' < "$ZUSTAND/.fremd-geplant")"
+    fi
   fi
   sort -u -o "$ZUSTAND/pakete-neu.txt" "$ZUSTAND/pakete-neu.txt"
   sort -u -o "$ZUSTAND/manuell-nachher.txt" "$ZUSTAND/manuell-nachher.txt"
@@ -742,7 +956,18 @@ alte_arbeitsordner_entfernen() {
   #     (0.4.10, I-40); ohne_zustand (install): ohne Zustand gehört ein Rest zu
   #     keiner Installation mehr und wird entfernt, nie zurückgelegt; alles (uninstall nach dem
   #     Entfernen des Ziels): auch bisherige Ordner werden entfernt (I-30)
-  local modus=${1:-zurueckholen} d
+  local modus=${1:-zurueckholen} d kand=()
+  # ab 0.4.18: fehlt das Ziel und enthalten mehrere Reste einen bisherigen Ordner, lässt sich nicht entscheiden,
+  # welcher der richtige ist (die Glob-Reihenfolge nähme den ersten, nicht den jüngsten); dann wird nichts
+  # zurückgelegt und nichts entfernt (D-008)
+  if [ ! -e "$ZIEL" ] && { [ "$modus" = zurueckholen ] || [ "$modus" = vor_rueckbau ]; }; then
+    for d in /opt/keyhelp/php/.khli-arbeit.??????; do
+      if [ "$d" != "$ARBEIT2" ] && [ -d "$d/alt/keyhelp-setup" ] && eigener_arbeitsordner "$d"; then kand+=("$d"); fi
+    done
+    if [ "${#kand[@]}" -gt 1 ]; then
+      fehler "$ZIEL fehlt, und ${#kand[@]} Reste abgebrochener Updates enthalten einen bisherigen Ordner (${kand[*]}); nichts zurückgelegt und nichts entfernt. Den richtigen von Hand zurücklegen ('mv -T <Rest>/alt $ZIEL'), dann erneut" 1
+    fi
+  fi
   for d in /opt/keyhelp/php/.khli-arbeit.?????? /var/tmp/khli-php56.??????; do
     [ -e "$d" ] || continue
     [ "$d" = "$ARBEIT" ] && continue
@@ -758,6 +983,9 @@ alte_arbeitsordner_entfernen() {
         meldung "Rest eines abgebrochenen Updates: $d/alt kommt für den Rückbau zurück nach $ZIEL, damit die Sicherung ihn erfasst"
         ohne_signale mv -T "$d/alt" "$ZIEL"
         ZURUECKGEHOLT=1
+        # ab 0.4.18: Zustand, ELF-Tabelle und Modulliste passen nicht sicher zu diesem Ordner; bricht der
+        # Rückbau ab, baut ein späterer update neu auf, und check meldet es (D-008)
+        zustand_setzen TAUSCH=offen || fehler "Zustand nicht schreibbar (TAUSCH=offen nach dem Zurücklegen aus dem Rest)" 1
         # der Rest ohne den bisherigen Ordner: sofort entfernen wie bei zurueckholen; ohne Kennung (Reste
         # älterer Fassungen) erkennte ihn der Modus alles sonst nicht mehr (0.4.11)
         ohne_signale rm -rf "$d"
@@ -771,6 +999,9 @@ alte_arbeitsordner_entfernen() {
         ohne_signale mv -T "$d/alt" "$ZIEL"
         # wie im Modus vor_rueckbau: eine spätere Ablehnung sagt das Zurücklegen (0.4.13, I-49)
         ZURUECKGEHOLT=1
+        # ab 0.4.18: die Schnappschüsse im Rest entfallen mit ihm; Zustand, ELF-Tabelle und Modulliste passen
+        # nicht sicher zu diesem Ordner, deshalb baut dieser update neu auf (TAUSCH=offen, D-008)
+        zustand_setzen TAUSCH=offen || fehler "Zustand nicht schreibbar (TAUSCH=offen nach dem Zurücklegen aus dem Rest)" 1
       else
         meldung "Warnung: Rest eines abgebrochenen Updates mit bisherigem Ordner $d/alt; bleibt stehen, bis 'uninstall' ihn entfernt (ein 'update' holt ihn nur bei fehlendem Ziel zurück)"
         continue
@@ -800,10 +1031,18 @@ eingaben_pruefen() {
   else
     original=$ARBEIT/$ORIGINAL_NAME
     meldung "lade $ORIGINAL_URL"
+    # ab 0.4.18 dieselben Grenzen für curl und wget: ulimit -f begrenzt die Größe der Datei, timeout die ganze
+    # Laufzeit (--foreground: Strg+C und HUP erreichen den Download weiter); curl liest mit -q als erstem
+    # Argument keine .curlrc, wget mit --no-config keine wgetrc (D-027)
+    local bloecke=$(( (DOWNLOAD_MAX_BYTE + 1023) / 1024 )) grenze="höchstens $DOWNLOAD_MAX_BYTE Byte in $DOWNLOAD_MAX_SEKUNDEN Sekunden"
     if command -v curl > /dev/null; then
-      curl -fsS --proto =https --max-time 600 -o "$original" "$ORIGINAL_URL" || fehler "Download gescheitert: $ORIGINAL_URL" 1
+      ( ulimit -f "$bloecke" && exec timeout --foreground "$DOWNLOAD_MAX_SEKUNDEN" curl -q -fsS --proto =https --connect-timeout 20 \
+          --max-time "$DOWNLOAD_MAX_SEKUNDEN" --max-filesize "$DOWNLOAD_MAX_BYTE" -o "$original" "$ORIGINAL_URL" ) 9>&- \
+        || fehler "Download gescheitert ($grenze): $ORIGINAL_URL" 1
     elif command -v wget > /dev/null; then
-      wget -q --https-only -O "$original" "$ORIGINAL_URL" || fehler "Download gescheitert: $ORIGINAL_URL" 1
+      ( ulimit -f "$bloecke" && exec timeout --foreground "$DOWNLOAD_MAX_SEKUNDEN" wget --no-config -q --https-only --timeout=60 \
+          --tries=3 -O "$original" "$ORIGINAL_URL" ) 9>&- \
+        || fehler "Download gescheitert ($grenze): $ORIGINAL_URL" 1
     else
       fehler "weder curl noch wget vorhanden; das Originalpaket mit --original angeben" 4
     fi
@@ -827,16 +1066,39 @@ eingaben_pruefen() {
   if command -v xz > /dev/null; then
     archiv_pruefen "$ergaenzung" lib/khli J
     ERG_ARCHIV_GEPRUEFT=1
+    manifest_soll_lesen "$ergaenzung"
+  elif [ -n "$erg_sha" ] && [ "$erg_sha" != "$ERGAENZUNG_SHA256" ]; then
+    # ab 0.4.18 prüft der Installer einen anderen als den mitgelieferten Satz ganz, bevor er etwas ändert; ohne
+    # xz geht das nicht (D-035). Den mitgelieferten belegt schon sein fest eingetragener SHA-256
+    fehler "xz fehlt; einen anderen Ergänzungssatz als den mitgelieferten prüft der Installer nur mit xz-utils ('apt-get install xz-utils', dann erneut); nichts installiert" 4
   else
-    meldung "xz fehlt noch; den Aufbau des Ergänzungssatzes prüft der Installer nach der Installation von xz-utils"
+    meldung "xz fehlt noch; der Ergänzungssatz hat den fest eingetragenen SHA-256, seinen Aufbau prüft der Installer nach der Installation von xz-utils"
   fi
   meldung "Ergänzungssatz geprüft: $(basename "$ergaenzung"), SHA-256 $ERGAENZUNG_SHA_IST"
   ORIGINAL_DATEI=$original
   ERGAENZUNG_DATEI=$ergaenzung
 }
 
+manifest_soll_lesen() {
+  # SHA-256 von lib/khli/khli/MANIFEST.sha256 aus dem geprüften Ergänzungssatz $1 (braucht xz); er steht ab
+  # 0.4.18 im Zustand, und check vergleicht das Manifest im Ordner damit (D-020)
+  MANIFEST_SOLL=$(tar -xJOf "$1" lib/khli/khli/MANIFEST.sha256 | sha256sum | cut -c1-64) || MANIFEST_SOLL=""
+  [[ "$MANIFEST_SOLL" =~ ^[0-9a-f]{64}$ ]] || fehler "$1 enthält kein lesbares lib/khli/khli/MANIFEST.sha256" 3
+}
+
+manifest_wie_geliefert() {
+  # 0, wenn das Manifest im Ordner das des geprüften Ergänzungssatzes ist oder sich das ohne xz nicht prüfen
+  # lässt (0.4.18, D-020); der leichte Zweig von update bindet es dann an den Zustand, sonst baut update neu auf
+  [ -n "$MANIFEST_SOLL" ] || return 0
+  [ "$(sha256sum < "$ZIEL/lib/khli/khli/MANIFEST.sha256" 2>/dev/null | cut -c1-64 || true)" = "$MANIFEST_SOLL" ]
+}
+
 ergaenzung_nachpruefen() {
-  if [ "$ERG_ARCHIV_GEPRUEFT" = 0 ]; then archiv_pruefen "$ERGAENZUNG_DATEI" lib/khli J; ERG_ARCHIV_GEPRUEFT=1; fi
+  if [ "$ERG_ARCHIV_GEPRUEFT" = 0 ]; then
+    archiv_pruefen "$ERGAENZUNG_DATEI" lib/khli J
+    ERG_ARCHIV_GEPRUEFT=1
+    manifest_soll_lesen "$ERGAENZUNG_DATEI"
+  fi
 }
 
 laufzeitpakete_installieren() {
@@ -849,12 +1111,14 @@ laufzeitpakete_installieren() {
 }
 
 baum_bauen() {
-  # $1 Ordner, in dem $PHP_VER/ entsteht; $2 Tabelle der ELF-Änderungen
-  local neu=$1 tsv=$2 e f vorher alt rp notiz
+  # $1 Ordner, in dem $PHP_VER/ entsteht; $2 Tabelle der ELF-Änderungen; $3 ab 0.4.18 Tabelle der symbolischen
+  # Verknüpfungen im Ordner mit ihrem Ziel, gegen die check prüft (D-020)
+  local neu=$1 tsv=$2 vtab=$3 e f vorher alt rp notiz
   mkdir -p "$neu"
   tar -xzf "$ORIGINAL_DATEI" -C "$neu"
   tar -xJf "$ERGAENZUNG_DATEI" -C "$neu/$PHP_VER"
   (cd "$neu/$PHP_VER" && sha256sum -c --quiet lib/khli/khli/MANIFEST.sha256) || fehler "Ergänzungssatz nach dem Entpacken beschädigt" 3
+  (cd "$neu/$PHP_VER" && find . -type l -printf '%P\t%l\n') | LC_ALL=C sort > "$vtab"
   : > "$tsv"
   for e in $PATCH_EXT; do
     f=$neu/$PHP_VER/$EXT/$e.so
@@ -1025,8 +1289,15 @@ werkzeug_einrichten() {
   meldung "tägliche Prüfung: $CRON (7:40 Uhr)"
 }
 
-werkzeug_entfernen() {
+cron_entfernen() {
+  # ab 0.4.18 eigener Schritt: uninstall entfernt die tägliche Prüfung sofort, das Prüfwerkzeug erst, wenn auch
+  # die Pakete entfernt sind (D-007)
   if [ -f "$CRON" ] && grep -q '^# khli-php56' "$CRON"; then rm -f "$CRON"; fi
+  return 0
+}
+
+werkzeug_entfernen() {
+  cron_entfernen
   if [ -f "$WERKZEUG" ] && grep -q '^# khli-php56.sh - Version' "$WERKZEUG"; then rm -f "$WERKZEUG"; fi
   return 0
 }
@@ -1059,11 +1330,12 @@ install_befehl() {
   fi
   protokoll_start install
   [ ! -e "$ZIEL" ] || fehler "$ZIEL existiert und stammt nicht von khli-php56; nichts verändert" 5
-  alte_arbeitsordner_entfernen ohne_zustand
-  # 1. Eingaben prüfen, bevor irgendetwas verändert wird
+  # 1. Eingaben prüfen, bevor irgendetwas verändert wird; ab 0.4.18 auch, bevor Reste abgebrochener Läufe
+  #    entfernt werden: scheitert die Prüfung, bleiben sie stehen (D-035)
   arbeitsordner_anlegen
   eingaben_pruefen "$OPT_ORIGINAL" "$OPT_ERGAENZUNG" "$OPT_ERG_SHA"
   test_eingabe_tauschen
+  alte_arbeitsordner_entfernen ohne_zustand
   # 2. Ab hier ändert der Installer das System; der Zustand entsteht zuerst, damit 'uninstall' auch
   #    nach einem Abbruch aufräumen kann
   mkdir -p "$ZUSTAND"
@@ -1085,15 +1357,16 @@ install_befehl() {
   arbeitsordner2_anlegen
   # 3. Laufzeitpakete, 4. Zusammenbau, 5. an den Zielort und KeyHelps install.sh
   laufzeitpakete_installieren
-  baum_bauen "$ARBEIT2/baum" "$ZUSTAND/elf-aenderungen.tsv"
+  baum_bauen "$ARBEIT2/baum" "$ZUSTAND/elf-aenderungen.tsv" "$ZUSTAND/verknuepfungen.tsv"
   autoupdate_aus "$ARBEIT2/baum/$PHP_VER"
   mv -T "$ARBEIT2/baum/$PHP_VER" "$ZIEL"
   zustand_setzen STATUS=entpackt "ORIGINAL_NAME=$ORIGINAL_NAME" "ORIGINAL_SHA256=$ORIGINAL_SHA256" \
-    "ERGAENZUNG=$(basename "$ERGAENZUNG_DATEI")" "ERGAENZUNG_SHA256=$ERGAENZUNG_SHA_IST"
+    "ERGAENZUNG=$(basename "$ERGAENZUNG_DATEI")" "ERGAENZUNG_SHA256=$ERGAENZUNG_SHA_IST" "MANIFEST_SHA256=$MANIFEST_SOLL"
   keyhelp_install_sh
   werkzeug_einrichten
   zustand_setzen STATUS=installiert "INSTALLIERT=$(datum)"
-  # 6. Prüfung
+  # 6. Prüfung; die Modulliste entsteht erst danach (D-030)
+  MODULLISTE_FOLGT=1
   if check_befehl --still && [ "$(zustand_wert INSTALL_SH_EXIT)" = 0 ]; then
     module_merken frisch
     meldung "Installation abgeschlossen: PHP $("$ZIEL/bin/php" -r 'echo PHP_VERSION;' 2>/dev/null)"
@@ -1129,9 +1402,12 @@ update_befehl() {
     installiert|fehlerhaft) ;;
     *) fehler "Zustand '$status': ein früherer Lauf wurde nicht abgeschlossen; erst 'uninstall', dann 'install'" 1 ;;
   esac
-  if [ "$(zustand_wert RUECKBAU)" = begonnen ]; then
-    fehler "ein früherer uninstall wurde abgebrochen (RUECKBAU=begonnen); erst 'uninstall' wiederholen, dann 'install'" 1
-  fi
+  # ab 0.4.18 auch nach einem Rückbau, der bis auf Pakete abgeschlossen ist (D-007)
+  case "$(zustand_wert RUECKBAU)" in
+    "") ;;
+    pakete_offen) fehler "der Rückbau ist bis auf Pakete abgeschlossen (RUECKBAU=pakete_offen); erst 'khli-php56 uninstall' wiederholen, bis er abschließt, dann 'install'" 1 ;;
+    *) fehler "ein früherer uninstall wurde abgebrochen (RUECKBAU=$(zustand_wert RUECKBAU)); erst 'uninstall' wiederholen, dann 'install'" 1 ;;
+  esac
   # ab 0.4.16 prüft update selbst und unter der Sperre, ob es eine ältere Fassung über eine neuere legt (F-004)
   local inst_version
   inst_version=$(zustand_wert KHLI_VERSION)
@@ -1156,58 +1432,85 @@ update_befehl() {
   zustand_setzen "OHNE_KEYHELP=$OHNE_KEYHELP"
   if [ "$h" = eigen ] && [ "$neu_aufbauen" = 0 ] && [ "$status" = installiert ] \
      && [ "$(zustand_wert ORIGINAL_SHA256)" = "$ORIGINAL_SHA256" ] \
-     && [ "$(zustand_wert ERGAENZUNG_SHA256)" = "$ERGAENZUNG_SHA_IST" ] && check_befehl --still; then
+     && [ "$(zustand_wert ERGAENZUNG_SHA256)" = "$ERGAENZUNG_SHA_IST" ] \
+     && [ "$(zustand_wert TAUSCH)" != offen ] && manifest_wie_geliefert && check_befehl --still; then
     # auch hier wird jede Änderung vorher gesichert (0.4.15, I-52)
     if autoupdate_noetig "$ZIEL"; then sicherung_anlegen update; fi
     autoupdate_aus "$ZIEL"
+    # ab 0.4.18 zuerst die Fassung, dann das Werkzeug: ein Abbruch dazwischen lässt höchstens ein älteres
+    # Werkzeug bei neuer Fassung im Zustand zurück, die Sperre gegen ältere Fassungen gilt weiter, und der
+    # nächste update setzt fort (D-024); dabei wird das Manifest an den Zustand gebunden (D-020)
+    zustand_setzen "KHLI_VERSION=$KHLI_VERSION" "AKTUALISIERT=$(datum)" ${MANIFEST_SOLL:+"MANIFEST_SHA256=$MANIFEST_SOLL"}
+    testabbruch leicht_werkzeug
     werkzeug_einrichten
-    zustand_setzen "KHLI_VERSION=$KHLI_VERSION" "AKTUALISIERT=$(datum)"
     # ab 0.4.17 keine Modulliste aus dem leichten Zweig: der Ordner kann Module aus eigenen ini-Dateien
-    # laden, die ein späteres update nicht übernimmt (G-01)
+    # laden, die ein späteres update nicht übernimmt (G-01); fehlt eine passende, sagt check das (D-030)
     meldung "Interpreter unverändert (Originalpaket und Ergänzungssatz wie installiert, check in Ordnung); Werkzeug und Zustand erneuert; --neu-aufbauen baut ihn trotzdem neu auf"
-    if [ ! -f "$ZUSTAND/module.txt" ]; then meldung "Hinweis: noch keine Modulliste für check; sie entsteht beim nächsten Aufbau aus dem Originalarchiv (update --neu-aufbauen)"; fi
     return 0
   fi
   arbeitsordner2_anlegen
   cp "$ZUSTAND/zustand.env" "$ARBEIT2/zustand-alt.env"
   if [ -f "$ZUSTAND/elf-aenderungen.tsv" ]; then cp "$ZUSTAND/elf-aenderungen.tsv" "$ARBEIT2/elf-alt.tsv"; fi
+  zustandsdateien_merken
   laufzeitpakete_installieren
-  baum_bauen "$ARBEIT2/baum" "$ARBEIT2/elf-aenderungen.tsv"
-  local neu=$ARBEIT2/baum/$PHP_VER
+  baum_bauen "$ARBEIT2/baum" "$ARBEIT2/elf-aenderungen.tsv" "$ARBEIT2/verknuepfungen.tsv"
+  local neu=$ARBEIT2/baum/$PHP_VER pids tausch_vorher
   if fpm_laeuft; then LIEF=1; fi
+  # ab 0.4.18 steht TAUSCH=offen im Zustand, bis der Tausch bestätigt ist: endet der Lauf hart (SIGKILL,
+  # Stromausfall), baut der nächste update neu auf, und check meldet es (D-008); zustand-alt.env hat den
+  # Vermerk nicht. Wird nicht getauscht, kommt der vorige Wert zurück
+  tausch_vorher=$(zustand_wert TAUSCH)
   if [ "$h" != fehlt ]; then
     sicherung_anlegen update
+    zustand_setzen TAUSCH=offen || fehler "Zustand nicht schreibbar; nichts getauscht" 1
     # ab hier nimmt die EXIT-Falle bei jedem Abbruch den Tausch zurück und startet den Dienst wieder
     TAUSCH_PHASE=angehalten
     if ! dienst_anhalten; then
       # ab 0.4.16 kein Tausch, solange der bisherige Dienst noch läuft: der Ordner ist unverändert am
       # Ziel, sein Dienst läuft weiter (F-008)
       TAUSCH_PHASE=""
+      zustand_setzen "TAUSCH=$tausch_vorher" || true
       fehler "Dienst $DIENST ließ sich nicht anhalten; nichts getauscht, der bisherige Interpreter läuft weiter (Protokoll $PROTOKOLL)" 1
     fi
     testabbruch angehalten
+    test_schritt KHLI_TEST_NACH_ANHALTEN
     uebernehmen "$ZIEL" "$neu"
+    # ab 0.4.18 unmittelbar vor dem Umbenennen erneut: hat KeyHelp den Dienst inzwischen wieder gestartet,
+    # wird nicht getauscht (D-002); ein Start genau zwischen dieser Prüfung und dem mv bleibt möglich
+    pids=$(fpm_pids)
+    if [ -n "$pids" ]; then
+      TAUSCH_PHASE=""
+      zustand_setzen "TAUSCH=$tausch_vorher" || true
+      fehler "Prozesse von $DIENST laufen wieder (PID $pids), etwa von KeyHelp neu gestartet; nichts getauscht, der bisherige Interpreter läuft (Protokoll $PROTOKOLL)" 1
+    fi
     mv -T "$ZIEL" "$ARBEIT2/alt"
+  else
+    zustand_setzen TAUSCH=offen || fehler "Zustand nicht schreibbar; nichts getauscht" 1
   fi
   autoupdate_aus "$neu"
   TAUSCH_PHASE=getauscht
   mv -T "$neu" "$ZIEL"
   testabbruch getauscht
   cp "$ARBEIT2/elf-aenderungen.tsv" "$ZUSTAND/elf-aenderungen.tsv"
+  cp "$ARBEIT2/verknuepfungen.tsv" "$ZUSTAND/verknuepfungen.tsv"
   zustand_setzen STATUS=installiert "ORIGINAL_NAME=$ORIGINAL_NAME" "ORIGINAL_SHA256=$ORIGINAL_SHA256" \
-    "ERGAENZUNG=$(basename "$ERGAENZUNG_DATEI")" "ERGAENZUNG_SHA256=$ERGAENZUNG_SHA_IST"
+    "ERGAENZUNG=$(basename "$ERGAENZUNG_DATEI")" "ERGAENZUNG_SHA256=$ERGAENZUNG_SHA_IST" "MANIFEST_SHA256=$MANIFEST_SOLL"
   local dienst_ok=1
   if pools_da; then dienst_neu_starten || dienst_ok=0; fi
   keyhelp_install_sh
   testabbruch nach_install_sh
+  # die Modulliste entsteht erst nach der Prüfung (D-030)
+  MODULLISTE_FOLGT=1
   if [ "$dienst_ok" = 1 ] && ! test_pruefung_scheitert && check_befehl --still && [ "$(zustand_wert INSTALL_SH_EXIT)" = 0 ]; then
-    # ab 0.4.16 erst Werkzeug, Fassung und Modulliste, dann gilt der Tausch als bestätigt; bricht der Lauf
-    # dabei ab, nimmt die EXIT-Falle den Tausch zurück, ab 0.4.17 samt Werkzeug und Cron-Datei (F-014).
+    # ab 0.4.16 erst Werkzeug, Modulliste und Fassung, dann gilt der Tausch als bestätigt; bricht der Lauf
+    # dabei ab, nimmt die EXIT-Falle den Tausch zurück, ab 0.4.17 samt Werkzeug und Cron-Datei (F-014), ab
+    # 0.4.18 samt Modullisten (D-022). Die Fassung steht ab 0.4.18 mit TAUSCH=bestaetigt zuletzt (D-008).
     # Eine nicht geschriebene Modulliste oder ein fremdes Werkzeug sind nur Warnungen
     werkzeug_einrichten
     testabbruch nach_werkzeug
-    zustand_setzen "KHLI_VERSION=$KHLI_VERSION" "AKTUALISIERT=$(datum)"
     module_merken frisch
+    testabbruch nach_modulliste
+    zustand_setzen "KHLI_VERSION=$KHLI_VERSION" "AKTUALISIERT=$(datum)" TAUSCH=bestaetigt
     TAUSCH_OK=1
     TAUSCH_PHASE=""
     if [ -d "$ARBEIT2/alt" ]; then unterschiede_melden "$ARBEIT2/alt" "$ZIEL"; fi
@@ -1267,6 +1570,19 @@ module_merken() {
   return 0
 }
 
+fpm_ohne_pools() {
+  # 0, wenn $1 genau die vier Zeilen ist, die PHP-FPM 5.6 bei -t ohne Pool ausgibt, jede mit Zeitstempel davor
+  # (auf LAB gemessen, 0.4.18, D-021): die Warnung, dass das include nichts findet, dann "No pool defined",
+  # "failed to post process the configuration" und "FPM initialization failed"
+  local -a z=()
+  local r0='^\[[^]]+\] WARNING: Nothing matches the include pattern .+ from [^ ]+ at line [0-9]+\.$'
+  local r1='^\[[^]]+\] ERROR: No pool defined\. at least one pool section must be specified in config file$'
+  local r2='^\[[^]]+\] ERROR: failed to post process the configuration$'
+  local r3='^\[[^]]+\] ERROR: FPM initialization failed$'
+  mapfile -t z <<< "$1"
+  [ "${#z[@]}" -eq 4 ] && [[ "${z[0]}" =~ $r0 ]] && [[ "${z[1]}" =~ $r1 ]] && [[ "${z[2]}" =~ $r2 ]] && [[ "${z[3]}" =~ $r3 ]]
+}
+
 check_befehl() {
   local modus=normal
   case "${1:-}" in
@@ -1279,7 +1595,12 @@ check_befehl() {
   [ "$(id -u)" -eq 0 ] || fehler "nur als root" 4
   if [ "$modus" = merken ]; then
     # Module, die gegenüber dem letzten Aufbau jetzt fehlen, gelten als gewollt abgeschaltet, etwa nach
-    # einer bewussten Änderung an etc/conf.d (ab 0.4.17 kommt kein Modul mehr dazu, G-01)
+    # einer bewussten Änderung an etc/conf.d (ab 0.4.17 kommt kein Modul mehr dazu, G-01). Ab 0.4.18 unter
+    # derselben exklusiven Sperre wie install, update und uninstall: mitten im Tausch eines update hielte es
+    # sonst Module als gewollt abgeschaltet fest, die dem neuen Ordner nur fehlen (D-024). Die internen
+    # Aufrufe aus install und update nutzen diesen Modus nie
+    command -v flock > /dev/null || fehler "flock fehlt (Paket util-linux)" 4
+    sperren
     [ -f "$ZUSTAND/zustand.env" ] || fehler "kein Zustand unter $ZUSTAND" 1
     module_merken annehmen
   fi
@@ -1309,16 +1630,52 @@ check_befehl() {
   elif [ "$(zustand_wert STATUS)" != installiert ]; then
     meldung "check: Zustand $(zustand_wert STATUS), ein Lauf wurde nicht fehlerfrei abgeschlossen"; befunde=$((befunde + 1))
   fi
+  # ab 0.4.18: ein update endete mitten im Tausch (D-008); im Tausch des laufenden update selbst nicht
+  if [ -f "$ZUSTAND/zustand.env" ] && [ "$(zustand_wert TAUSCH)" = offen ] && [ -z "$TAUSCH_PHASE" ]; then
+    meldung "check: ein früheres update endete mitten im Tausch (TAUSCH=offen); Zustand, ELF-Tabelle und Modulliste passen nicht sicher zum Ordner; 'update' baut ihn neu auf"; befunde=$((befunde + 1))
+  fi
   if [ -f "$ZIEL/lib/khli/khli/MANIFEST.sha256" ]; then
+    # ab 0.4.18 ist das Manifest an den Zustand gebunden (SHA-256 aus dem geprüften Ergänzungssatz): eine
+    # geänderte Datei samt passend geänderter Zeile im Manifest fällt so auf (D-020)
+    local msoll mist
+    msoll=$(zustand_wert MANIFEST_SHA256)
+    if [ -z "$msoll" ]; then
+      meldung "check: Hinweis: das Manifest des Ergänzungssatzes ist nicht an den Zustand gebunden (Zustand vor 0.4.18); 'update' holt das nach"
+    else
+      mist=$(sha256sum < "$ZIEL/lib/khli/khli/MANIFEST.sha256" 2>/dev/null | cut -c1-64 || true)
+      if [ "$mist" != "$msoll" ]; then meldung "check: Manifest des Ergänzungssatzes verändert (SHA-256 ${mist:-unlesbar}, im Zustand $msoll)"; befunde=$((befunde + 1)); fi
+    fi
     if (cd "$ZIEL" && sha256sum -c --quiet lib/khli/khli/MANIFEST.sha256); then meldung "check: Ergänzungssatz unverändert"; else meldung "check: Ergänzungssatz verändert"; befunde=$((befunde + 1)); fi
   else
     meldung "check: lib/khli fehlt (Interpreter von KeyHelp ersetzt?)"; befunde=$((befunde + 1))
   fi
-  if [ -f "$ZUSTAND/elf-aenderungen.tsv" ]; then
+  # ab 0.4.18 ist eine fehlende oder unvollständige ELF-Tabelle ein Befund: ohne sie sind die geänderten
+  # Dateien nicht prüfbar (D-020); jeder echte Zustand hat sie seit 0.1.0
+  local -a pe=($PATCH_EXT)
+  local elf_soll=$(( ${#pe[@]} + 1 ))
+  if [ ! -f "$ZUSTAND/elf-aenderungen.tsv" ]; then
+    meldung "check: ELF-Tabelle fehlt ($ZUSTAND/elf-aenderungen.tsv); die $elf_soll geänderten Dateien sind nicht prüfbar; 'update --neu-aufbauen' legt sie neu an"; befunde=$((befunde + 1))
+  else
+    if [ "$(grep -c . "$ZUSTAND/elf-aenderungen.tsv" || true)" != "$elf_soll" ]; then
+      meldung "check: ELF-Tabelle unvollständig ($ZUSTAND/elf-aenderungen.tsv, erwartet $elf_soll Zeilen)"; befunde=$((befunde + 1))
+    fi
     local datei alt neu rest
     while IFS=$'\t' read -r datei alt neu rest; do
       [ "$(sha256sum "$ZIEL/$datei" 2>/dev/null | cut -c1-64 || true)" = "$neu" ] || { meldung "check: $datei weicht vom installierten Stand ab"; befunde=$((befunde + 1)); }
     done < "$ZUSTAND/elf-aenderungen.tsv"
+  fi
+  # ab 0.4.18 die symbolischen Verknüpfungen im Ordner mit dem Ziel, das sie beim Aufbau hatten (D-020); die
+  # Schleife unten mit ldd überspringt sie
+  if [ -f "$ZUSTAND/verknuepfungen.tsv" ]; then
+    local vname vziel
+    while IFS=$'\t' read -r vname vziel; do
+      [ -n "$vname" ] || continue
+      if [ ! -L "$ZIEL/$vname" ] || [ "$(readlink "$ZIEL/$vname" || true)" != "$vziel" ]; then
+        meldung "check: Verknüpfung $vname zeigt nicht mehr auf $vziel"; befunde=$((befunde + 1))
+      fi
+    done < "$ZUSTAND/verknuepfungen.tsv"
+  elif [ -f "$ZUSTAND/zustand.env" ]; then
+    meldung "check: Hinweis: keine Tabelle der Verknüpfungen im Zustand (Zustand vor 0.4.18); der nächste Aufbau aus dem Originalarchiv legt sie an (update --neu-aufbauen)"
   fi
   local f fehlt lout lrc
   # Die übrigen ICU-Bibliotheken finden einander nur über den RUNPATH von intl.so, schon im
@@ -1336,33 +1693,43 @@ check_befehl() {
   done
   # php -m: ab 0.4.16 zählt der Exit-Code, die Grundmodule müssen da sein, und gegenüber dem letzten Aufbau
   # (module.txt im Zustand, gleiches Originalpaket) darf kein Modul fehlen, außer es ist als gewollt
-  # abgeschaltet festgehalten (module-ohne.txt, ab 0.4.17) (F-006, G-01)
-  local warn mrc=0 liste module kern="" fehlen="" m
-  warn=$("$ZIEL/bin/php" -m 2>&1 >/dev/null) || mrc=$?
-  liste=$("$ZIEL/bin/php" -m 2>/dev/null || true)
-  module=$(grep -vE '^\[|^$' <<< "$liste" | LC_ALL=C sort -u || true)
-  if [ "$mrc" -ne 0 ]; then
-    meldung "check: php -m endet mit Exit $mrc$([ -n "$warn" ] && printf ': %s' "$(head -c 300 <<< "$warn" | tr '\n' ' ')")"; befunde=$((befunde + 1))
-  elif grep -qiE 'warning|error|failed' <<< "$warn"; then
-    meldung "check: php -m meldet: $(grep -iE 'warning|error|failed' <<< "$warn" | head -n 3 | tr '\n' ' ')"; befunde=$((befunde + 1))
+  # abgeschaltet festgehalten (module-ohne.txt, ab 0.4.17) (F-006, G-01). Ab 0.4.18 nur ein Aufruf: Liste,
+  # Meldungen und Exit-Code stammen aus demselben Lauf (D-021); ohne passende Modulliste ein Hinweis (D-030)
+  local warn="" mrc=0 liste="" module kern="" fehlen="" m mfehler
+  if ! mfehler=$(mktemp 2>/dev/null); then
+    meldung "check: php -m nicht prüfbar (keine temporäre Datei)"; befunde=$((befunde + 1))
   else
-    for m in Core date pcre Reflection SPL standard; do grep -qxF "$m" <<< "$module" || kern="$kern $m"; done
-    if [ -n "$kern" ]; then meldung "check: php -m nennt die Grundmodule nicht:$kern"; befunde=$((befunde + 1)); fi
-    if [ -f "$ZUSTAND/module.txt" ] && [ "$(sed -n '1s/^# original //p' "$ZUSTAND/module.txt")" = "$(zustand_wert ORIGINAL_SHA256)" ]; then
-      fehlen=$(grep -v '^#' "$ZUSTAND/module.txt" | LC_ALL=C comm -23 - <(LC_ALL=C sort -u "$ZUSTAND/module-ohne.txt" 2>/dev/null || true) | LC_ALL=C comm -23 - <(printf '%s\n' "$module") | tr '\n' ' ' || true)
-      if [ -n "$fehlen" ]; then meldung "check: gegenüber dem letzten Aufbau fehlen Module: ${fehlen% }; ist das gewollt, hält 'khli-php56 check --module-merken' sie als abgeschaltet fest"; befunde=$((befunde + 1)); fi
+    liste=$("$ZIEL/bin/php" -m 2> "$mfehler") || mrc=$?
+    warn=$(cat "$mfehler" 2>/dev/null || true)
+    rm -f "$mfehler"
+    module=$(grep -vE '^\[|^$' <<< "$liste" | LC_ALL=C sort -u || true)
+    if [ "$mrc" -ne 0 ]; then
+      meldung "check: php -m endet mit Exit $mrc$([ -n "$warn" ] && printf ': %s' "$(head -c 300 <<< "$warn" | tr '\n' ' ')")"; befunde=$((befunde + 1))
+    elif grep -qiE 'warning|error|failed' <<< "$warn"; then
+      meldung "check: php -m meldet: $(grep -iE 'warning|error|failed' <<< "$warn" | head -n 3 | tr '\n' ' ')"; befunde=$((befunde + 1))
+    else
+      for m in Core date pcre Reflection SPL standard; do grep -qxF "$m" <<< "$module" || kern="$kern $m"; done
+      if [ -n "$kern" ]; then meldung "check: php -m nennt die Grundmodule nicht:$kern"; befunde=$((befunde + 1)); fi
+      if [ -f "$ZUSTAND/module.txt" ] && [ "$(sed -n '1s/^# original //p' "$ZUSTAND/module.txt")" = "$(zustand_wert ORIGINAL_SHA256)" ]; then
+        fehlen=$(grep -v '^#' "$ZUSTAND/module.txt" | LC_ALL=C comm -23 - <(LC_ALL=C sort -u "$ZUSTAND/module-ohne.txt" 2>/dev/null || true) | LC_ALL=C comm -23 - <(printf '%s\n' "$module") | tr '\n' ' ' || true)
+        if [ -n "$fehlen" ]; then meldung "check: gegenüber dem letzten Aufbau fehlen Module: ${fehlen% }; ist das gewollt, hält 'khli-php56 check --module-merken' sie als abgeschaltet fest"; befunde=$((befunde + 1)); fi
+      elif [ "$MODULLISTE_FOLGT" != 1 ]; then
+        meldung "check: Hinweis: keine Modulliste zu diesem Originalpaket; der Vergleich der Module entfällt bis zum nächsten Aufbau aus dem Originalarchiv (update --neu-aufbauen)"
+      fi
+      if [ -z "$kern" ] && [ -z "$fehlen" ]; then meldung "check: php -m ohne Startfehler, $(grep -c . <<< "$module" || true) Module"; fi
     fi
-    if [ -z "$kern" ] && [ -z "$fehlen" ]; then meldung "check: php -m ohne Startfehler, $(grep -c . <<< "$module" || true) Module"; fi
   fi
-  local fpm andere
-  fpm=$("$ZIEL/sbin/$DIENST" -t --fpm-config "$ZIEL/etc/php-fpm.conf" 2>&1 || true)
-  andere=$(grep -v -e 'No pool defined' -e 'failed to post process' -e 'FPM initialization failed' -e 'Failed loading' <<< "$fpm" || true)
-  if grep -q 'test is successful' <<< "$fpm"; then
+  # FPM: ab 0.4.18 zählt der Exit-Code (D-021). In Ordnung nur mit Exit 0, "test is successful" und ohne
+  # Fehlerzeile; ohne Pools genau Exit 78 mit den vier Zeilen, die FPM dann ausgibt (fpm_ohne_pools); jede
+  # weitere Zeile, auch "Failed loading", ist ein Befund. Warnungen zu Pools bleiben ohne Befund
+  local fpm frc=0
+  fpm=$("$ZIEL/sbin/$DIENST" -t --fpm-config "$ZIEL/etc/php-fpm.conf" 2>&1) || frc=$?
+  if [ "$frc" -eq 0 ] && grep -q 'test is successful' <<< "$fpm" && ! grep -qE 'ERROR|Failed loading|Unable to load' <<< "$fpm"; then
     meldung "check: FPM-Konfiguration in Ordnung"
-  elif grep -q 'No pool defined' <<< "$fpm" && ! grep -q 'ERROR' <<< "$andere"; then
+  elif [ "$frc" -eq 78 ] && fpm_ohne_pools "$fpm"; then
     meldung "check: FPM-Konfiguration ohne Pools (wie unter Debian 12, solange keine Domain PHP $PHP_VER nutzt)"
   else
-    meldung "check: FPM-Konfiguration: $fpm"; befunde=$((befunde + 1))
+    meldung "check: FPM-Konfiguration (Exit $frc): $(head -c 600 <<< "$fpm" | tr '\n' ' ')"; befunde=$((befunde + 1))
   fi
   # KeyHelps automatisches Update (ab 0.4.14): nur ein Hinweis, kein Befund; es gilt wie bei PHPs INI-Leser
   # die letzte Zeile mit dem Schlüssel, aus sind false, off, no, none, null, 0 und ein leerer Wert, ab
@@ -1377,7 +1744,13 @@ check_befehl() {
     meldung "check: Hinweis: keyhelp-setup/config.ini fehlt (KeyHelps Paket liefert sie mit); ob KeyHelp $PHP_VER selbst aktualisieren würde, ist offen; 'update' legt sie nicht an"
   fi
   [ -x "/etc/init.d/$DIENST" ] || { meldung "check: /etc/init.d/$DIENST fehlt"; befunde=$((befunde + 1)); }
-  [ -L "/usr/bin/keyhelp-php$PHP_KURZ" ] || { meldung "check: /usr/bin/keyhelp-php$PHP_KURZ fehlt"; befunde=$((befunde + 1)); }
+  # ab 0.4.18 auch das Ziel der Verknüpfung, die KeyHelps install.sh anlegt (D-020)
+  local vb=/usr/bin/keyhelp-php$PHP_KURZ
+  if [ ! -L "$vb" ]; then
+    meldung "check: $vb fehlt"; befunde=$((befunde + 1))
+  elif [ "$(readlink "$vb" || true)" != "$ZIEL/bin/php" ]; then
+    meldung "check: $vb zeigt nicht auf $ZIEL/bin/php, sondern auf $(readlink "$vb" || true)"; befunde=$((befunde + 1))
+  fi
   if keyhelp_da && pools_da; then
     if fpm_laeuft; then
       meldung "check: Dienst $DIENST läuft ($(compgen -G "$ZIEL/etc/php-fpm.d/*.conf" | wc -l) Pool-Dateien von KeyHelp)"
@@ -1403,10 +1776,34 @@ status_befehl() {
 
 sql() { mysql -N -B -e "$1" 2>&1; }
 
+nutzung_dateien() {
+  # $1 Art (für die Meldung), $2 Hinweis, Rest: Wurzeln; legt die Dateien unter den Wurzeln, die PHP 5.6
+  # aufrufen, zeilenweise in NUTZUNG_TREFFER ab. Ab 0.4.18 Wurzel für Wurzel: eine fehlende gilt als leer, ein
+  # Lesefehler unter einer vorhandenen bricht mit Exit 5 ab; bis 0.4.17 galt er als keine Nutzung (D-009).
+  # Verknüpfungen in den Ordnern folgt grep -r wie bisher nicht, Geräte und FIFOs überspringt es
+  local art=$1 hinweis=$2 w rc t grund
+  shift 2
+  NUTZUNG_TREFFER=""
+  for w in "$@"; do
+    [ -e "$w" ] || continue
+    rc=0
+    t=$(grep -rlF -e "keyhelp-php$PHP_KURZ" -e "/opt/keyhelp/php/$PHP_VER/" -- "$w" 2> "$ZUSTAND/.nutzung-fehler") || rc=$?
+    if [ "$rc" -gt 1 ]; then
+      grund=$(head -c 200 "$ZUSTAND/.nutzung-fehler" 2>/dev/null | tr '\n' ' ' || true)
+      rm -f "$ZUSTAND/.nutzung-fehler"
+      fehler "Suche in den $art unter $w gescheitert (${grund:-grep endete mit $rc}); ob dort PHP $PHP_VER genutzt wird, lässt sich nicht prüfen. $hinweis" 5
+    fi
+    [ -z "$t" ] || NUTZUNG_TREFFER="$NUTZUNG_TREFFER$t"$'\n'
+  done
+  rm -f "$ZUSTAND/.nutzung-fehler"
+}
+
 nutzung_pruefen() {
   # Rückbau nur, wenn feststeht, dass nichts PHP 5.6 nutzt; jede gescheiterte Abfrage bricht ab. Die
   # Datenbank wird immer geprüft, wenn KeyHelp da ist oder der Zustand eine Installation mit KeyHelp
-  # ausweist (OHNE_KEYHELP ungleich 1), auch wenn die Kennzeichen von KeyHelp fehlen.
+  # ausweist (OHNE_KEYHELP ungleich 1), auch wenn die Kennzeichen von KeyHelp fehlen. Ab 0.4.18 ruft
+  # uninstall sie unmittelbar vor dem Eingriff ein zweites Mal auf ($1 erneut, D-009); eine Umstellung im
+  # Panel genau währenddessen erkennt sie nicht
   local d t s c hinweis="Erst selbst prüfen, dann mit --trotz-domains"
   if keyhelp_da || [ "$(zustand_wert OHNE_KEYHELP)" != 1 ]; then
     command -v mysql > /dev/null || fehler "mysql fehlt; ob KeyHelp PHP $PHP_VER nutzt, lässt sich nicht prüfen. $hinweis" 5
@@ -1422,11 +1819,14 @@ nutzung_pruefen() {
     meldung "kein KeyHelp gefunden und Installation im Testmodus; die Prüfung in KeyHelps Datenbank entfällt"
   fi
   if pools_da; then fehler "KeyHelp hat noch Pools für PHP $PHP_VER angelegt ($ZIEL/etc/php-fpm.d); eine Domain nutzt es wohl noch. $hinweis" 5; fi
-  c=$(grep -rlsF -e "keyhelp-php$PHP_KURZ" -e "/opt/keyhelp/php/$PHP_VER/" /var/spool/cron/crontabs /etc/crontab /etc/cron.d 2>/dev/null | grep -vxF "$CRON" | wc -l || true)
+  nutzung_dateien Crontabs "$hinweis" /var/spool/cron/crontabs /etc/crontab /etc/cron.d
+  c=$(grep -vxF "$CRON" <<< "$NUTZUNG_TREFFER" | grep -c . || true)
   [ "${c:-0}" = 0 ] || fehler "$c Crontab-Datei(en) rufen PHP $PHP_VER auf (keyhelp-php$PHP_KURZ). $hinweis" 5
   # ab 0.4.16 auch systemd-Units des Verwalters (Dienste, Timer); KeyHelps eigener FPM-Dienst zählt nicht (F-016)
-  c=$(grep -rlsF -e "keyhelp-php$PHP_KURZ" -e "/opt/keyhelp/php/$PHP_VER/" /etc/systemd/system /usr/local/lib/systemd/system 2>/dev/null | grep -vE "/$DIENST(\.service)?(\.d/[^/]*)?$" | wc -l || true)
+  nutzung_dateien systemd-Units "$hinweis" /etc/systemd/system /usr/local/lib/systemd/system
+  c=$(grep -vE "/$DIENST(\.service)?(\.d/[^/]*)?$" <<< "$NUTZUNG_TREFFER" | grep -c . || true)
   [ "${c:-0}" = 0 ] || fehler "$c systemd-Unit-Datei(en) rufen PHP $PHP_VER auf. $hinweis" 5
+  if [ "${1:-}" = erneut ]; then meldung "Nutzung unmittelbar vor dem Eingriff erneut geprüft: keine gefunden"; fi
 }
 
 entfernt_auch() {
@@ -1452,16 +1852,32 @@ apt_grund() {
 }
 
 pakete_anderer_interpreter() {
-  # Pakete, deren Bibliotheken KeyHelps übrige Interpreter laden; sie sind keine dpkg-Pakete und
-  # erscheinen deshalb nicht in den Abhängigkeiten von apt
-  local f
-  for f in /opt/keyhelp/php/*/bin/php /opt/keyhelp/php/*/sbin/keyhelp-php*-fpm /opt/keyhelp/php/*/lib/php/extensions/*/*.so; do
+  # Pakete, deren Bibliotheken KeyHelps übrige Interpreter laut ldd laden; sie sind keine dpkg-Pakete und
+  # erscheinen deshalb nicht in den Abhängigkeiten von apt. Ab 0.4.18 auch php-cgi und phpdbg, und Rückgabe 1,
+  # wenn eine Datei nicht lesbar ist oder ldd an einer ELF-Datei scheitert: die Schutzmenge wäre sonst still
+  # kleiner (D-025). Bibliotheken, die erst zur Laufzeit nachgeladen werden, sieht ldd nicht. Meldungen gehen
+  # nach stderr, stdout trägt nur die Paketliste
+  local f kopf aus lrc libs="" fehl=0
+  for f in /opt/keyhelp/php/*/bin/php /opt/keyhelp/php/*/bin/php-cgi /opt/keyhelp/php/*/bin/phpdbg \
+           /opt/keyhelp/php/*/sbin/keyhelp-php*-fpm /opt/keyhelp/php/*/lib/php/extensions/*/*.so; do
     case "$f" in "$ZIEL"/*) continue ;; esac
     [ -f "$f" ] || continue
-    ldd "$f" 2>/dev/null | awk '$2 == "=>" && $3 ~ /^\// {print $3}' || true
-  done | sort -u | while read -r lib; do
+    if ! kopf=$(head -c 4 -- "$f" | od -An -tx1 | tr -d ' \n'); then
+      meldung "Warnung: $f ist nicht lesbar" >&2; fehl=1; continue
+    fi
+    # nur ELF-Dateien (7f 45 4c 46); ein Skript unter diesem Namen ist kein Fehler
+    [ "$kopf" = 7f454c46 ] || continue
+    lrc=0
+    aus=$(ldd "$f" 2>&1) || lrc=$?
+    if [ "$lrc" -ne 0 ]; then
+      meldung "Warnung: ldd scheitert an $f (Exit $lrc): $(head -n 1 <<< "$aus" | cut -c1-200)" >&2; fehl=1; continue
+    fi
+    libs+=$(awk '$2 == "=>" && $3 ~ /^\// {print $3}' <<< "$aus")$'\n'
+  done
+  { grep -v '^$' <<< "$libs" || true; } | sort -u | while read -r lib; do
     dpkg -S "$lib" 2>/dev/null || dpkg -S "$(readlink -f "$lib")" 2>/dev/null || true
   done | cut -d: -f1 | sort -u
+  [ "$fehl" = 0 ]
 }
 
 test_vor_purge() {
@@ -1493,7 +1909,7 @@ pakete_entfernen() {
   # solche, die KeyHelps übrige Interpreter laden. Was entfernt werden sollte und nicht entfernt
   # werden konnte (Simulation gescheitert, dpkg gescheitert), kommt in eine Liste unter dem
   # Protokollordner, und uninstall endet mit Exit 1 (I-32).
-  local alle p kand="" hand="" abh="" kh="" gehalten="" gescheitert="" menge fremd neu i x andere ungeplant
+  local alle p kand="" hand="" abh="" kh="" gehalten="" gescheitert="" menge fremd neu i x andere ungeplant jetzt_hand rest
   if [ -s "$ZUSTAND/pakete-geplant.txt" ]; then
     # ab 0.4.17 nur, was die Installation geplant hat (der Plan von apt enthält auch die Abhängigkeiten): in
     # Zuständen bis 0.4.15 kann pakete-neu.txt Pakete aus dem Lauf von KeyHelps install.sh enthalten, die
@@ -1514,7 +1930,13 @@ pakete_entfernen() {
     # gelten als eigene
     comm -23 "$ZUSTAND/.manuell-jetzt" "$ZUSTAND/manuell-vorher.txt" > "$ZUSTAND/.manuell-eigen"
   fi
-  andere=$(pakete_anderer_interpreter)
+  if ! andere=$(pakete_anderer_interpreter); then
+    # ab 0.4.18: ohne vollständige Prüfung von KeyHelps übrigen Interpretern wird nichts entfernt; die Pakete
+    # stehen in der Liste, und ein erneuter uninstall prüft neu (D-025, D-007)
+    meldung "Prüfung von KeyHelps übrigen Interpretern unvollständig (siehe die Warnungen oben); die Pakete der Installation bleiben"
+    for p in $alle; do if paket_da "$p"; then gescheitert="$gescheitert $p"; fi; done
+    alle=""
+  fi
   for p in $alle; do
     paket_da "$p" || continue
     if grep -qxF "$p" <<< "$andere"; then
@@ -1608,10 +2030,27 @@ pakete_entfernen() {
       (umask 077 && tar -czf "$ts" -C / "${liste[@]}")
       meldung "geänderte Konfigurationsdateien dieser Pakete gesichert: $ts (${liste[*]})"
     fi
+    test_vor_purge
+    # ab 0.4.18 Halt und Markierung unmittelbar vor dem Entfernen neu gelesen: was seit der Erfassung oben
+    # gehalten oder von Hand markiert wurde, bleibt wie dort; dpkg --purge übergeht einen Halt bei
+    # ausdrücklicher Anfrage (D-025)
+    jetzt_hand=$(manuell_liste)
+    rest=""
+    for p in $menge; do
+      if [ "$(dpkg-query -W -f='${db:Status-Want}' "$p" 2>/dev/null || true)" = hold ]; then
+        gehalten="$gehalten $p"
+      elif grep -qxF "$p" <<< "$jetzt_hand" && ! grep -qxF "$p" "$ZUSTAND/.manuell-eigen"; then
+        hand="$hand $p"
+      else
+        rest="$rest $p"
+      fi
+    done
+    menge=$rest
+  fi
+  if [ -n "${menge// /}" ]; then
     meldung "entferne die bei der Installation hinzugefügten Pakete:$menge"
     # dpkg statt apt-get: dpkg entfernt kein Paket, von dem ein anderes installiertes abhängt, auch
     # wenn ein anderer Lauf es seit der Simulation installiert hat (I-27)
-    test_vor_purge
     # shellcheck disable=SC2086
     pakete_purgen $menge || meldung "Warnung: dpkg --purge endete mit einem Fehler (siehe oben)"
     for p in $menge; do if paket_da "$p"; then gescheitert="$gescheitert $p"; fi; done
@@ -1631,8 +2070,29 @@ pakete_entfernen() {
   rm -f "$ZUSTAND/.manuell-jetzt" "$ZUSTAND/.manuell-eigen" "$ZUSTAND/.apt-grund"
 }
 
+startskript_und_verknuepfung_entfernen() {
+  # Reste nach KeyHelps uninstall.sh, das beides selbst ohne Prüfung entfernt, oder ohne uninstall.sh; ab 0.4.18
+  # nur, wenn das Startskript auf $ZIEL/sbin/ verweist und die Verknüpfung nach $ZIEL/ zeigt (D-034)
+  local s=/etc/init.d/$DIENST v=/usr/bin/keyhelp-php$PHP_KURZ
+  if [ -e "$s" ] || [ -L "$s" ]; then
+    if [ -f "$s" ] && grep -qF "$ZIEL/sbin/" "$s"; then
+      rm -f "$s"
+    else
+      meldung "Hinweis: $s verweist nicht auf $ZIEL/sbin/; nicht entfernt"
+    fi
+  fi
+  if [ -L "$v" ]; then
+    case "$(readlink "$v" || true)" in
+      "$ZIEL"/*) rm -f "$v" ;;
+      *) meldung "Hinweis: $v zeigt nicht nach $ZIEL/; nicht entfernt" ;;
+    esac
+  elif [ -e "$v" ]; then
+    meldung "Hinweis: $v ist keine Verknüpfung nach $ZIEL/; nicht entfernt"
+  fi
+}
+
 uninstall_befehl() {
-  local behalten=0 trotz=0 trotz_fremd=0 h rc o
+  local behalten=0 trotz=0 trotz_fremd=0 h rc o pids kennung
   while [ $# -gt 0 ]; do
     case "$1" in
       --pakete-behalten) behalten=1 ;;
@@ -1647,19 +2107,31 @@ uninstall_befehl() {
   sperren
   [ -f "$ZUSTAND/zustand.env" ] || fehler "kein Zustand unter $ZUSTAND; nicht mit khli-php56 installiert" 1
   protokoll_start uninstall
+  if [ "$(zustand_wert RUECKBAU)" = pakete_offen ]; then
+    meldung "Hinweis: ein früherer uninstall ist bis auf Pakete abgeschlossen (RUECKBAU=pakete_offen); er wird fortgesetzt, alle Prüfungen laufen neu"
+  fi
   # 0. Fehlt das Ziel und liegt der bisherige Ordner in einem Rest eines abgebrochenen Updates, kommt er
   #    zuerst zurück: die Prüfung der Nutzung sieht dann seine Pools, und die Sicherung erfasst ihn
-  #    (I-40); übrige Reste entfernt der Rückbau nach dem Ziel
+  #    (I-40); übrige Reste entfernt der Rückbau nach dem Ziel; ab 0.4.18 bei mehreren keiner (D-008)
   alte_arbeitsordner_entfernen vor_rueckbau
   # 1. Nutzung: nur nach gelungener Prüfung weiter
   if [ "$trotz" = 1 ]; then meldung "Warnung: --trotz-domains, die Nutzung von PHP $PHP_VER wird nicht geprüft"; else nutzung_pruefen; fi
   # 2. Herkunft: nur den eigenen Ordner löschen. Ein Ordner ohne Ergänzungssatz gilt als Rest dieses
   #    Rückbaus, wenn ein früherer uninstall schon RUECKBAU=begonnen gesetzt hatte: KeyHelps uninstall.sh
-  #    löscht das Ziel selbst, ein Abbruch darin hinterlässt einen halben Ordner (I-43)
+  #    löscht das Ziel selbst, ein Abbruch darin hinterlässt einen halben Ordner (I-43). Ab 0.4.18 nur,
+  #    wenn es derselbe Ordner ist wie beim Beginn (Gerät und Inode in RUECKBAU_ZIEL); Zustände bis 0.4.17
+  #    ohne diesen Schlüssel behalten die alte Regel (D-034)
   h=$(herkunft)
   if [ "$h" = fremd ] && [ "$(zustand_wert RUECKBAU)" = begonnen ]; then
-    meldung "Hinweis: $ZIEL ist der Rest eines abgebrochenen Rückbaus (RUECKBAU=begonnen im Zustand); er wird weiter zurückgebaut"
-    h=rest
+    if ! grep -q '^RUECKBAU_ZIEL=' "$ZUSTAND/zustand.env"; then
+      meldung "Hinweis: $ZIEL ist der Rest eines abgebrochenen Rückbaus (RUECKBAU=begonnen im Zustand, aus einer Fassung vor 0.4.18 ohne Kennung des Ordners); er wird weiter zurückgebaut"
+      h=rest
+    elif [ "$(stat -c '%d:%i' "$ZIEL" 2>/dev/null || true)" = "$(zustand_wert RUECKBAU_ZIEL)" ]; then
+      meldung "Hinweis: $ZIEL ist der Rest eines abgebrochenen Rückbaus (RUECKBAU=begonnen im Zustand, derselbe Ordner wie beim Beginn); er wird weiter zurückgebaut"
+      h=rest
+    else
+      meldung "Hinweis: nach dem abgebrochenen Rückbau liegt unter $ZIEL ein anderer Ordner als beim Beginn (Gerät und Inode weichen ab)"
+    fi
   fi
   if [ "$h" = fremd ] && [ "$trotz_fremd" = 0 ]; then
     fehler "$ZIEL enthält den Ergänzungssatz von khli-php56 nicht (von KeyHelp ersetzt?); $([ "$ZURUECKGEHOLT" = 1 ] && echo 'außer dem Zurücklegen aus dem Rest nichts verändert' || echo 'nichts verändert'). --trotz-fremdem-ordner entfernt ihn trotzdem (mit Sicherung)" 5
@@ -1667,20 +2139,39 @@ uninstall_befehl() {
   zustand_migrieren
   # 3. Sicherung
   sicherung_anlegen uninstall
-  # ab hier verändert der Rückbau das Ziel; bricht er ab, erkennt der nächste uninstall den Rest daran
-  zustand_setzen RUECKBAU=begonnen || fehler "Zustand nicht schreibbar; nichts entfernt" 1
+  test_schritt KHLI_TEST_NACH_SICHERUNG
+  # 4. ab 0.4.18 unmittelbar vor dem Eingriff: die Nutzung ein zweites Mal (D-009), dann den Dienst anhalten;
+  #    laufen danach noch Prozesse aus dem Ordner, auch ohne PID-Datei erkannt, wird nichts entfernt; sie
+  #    beendet der Installer nicht selbst (D-001, D-002)
+  if [ "$trotz" = 0 ]; then nutzung_pruefen erneut; fi
+  if ! dienst_anhalten; then
+    pids=$(fpm_pids)
+    fehler "Prozesse von $DIENST laufen nach dem Anhalten noch${pids:+ (PID $pids)}; nichts entfernt. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut 'uninstall'" 1
+  fi
+  # ab hier verändert der Rückbau das Ziel; bricht er ab, erkennt der nächste uninstall den Rest daran, ab
+  # 0.4.18 nur den Ordner mit derselben Kennung (D-034)
+  kennung=""
+  if [ -d "$ZIEL" ]; then kennung=$(stat -c '%d:%i' "$ZIEL" 2>/dev/null || true); fi
+  zustand_setzen RUECKBAU=begonnen "RUECKBAU_ZIEL=$kennung" || fehler "Zustand nicht schreibbar; nichts entfernt" 1
   testabbruch rueckbau
-  # 4. KeyHelps uninstall.sh: stoppt den Dienst, entfernt Startskript, Verknüpfung und Ordner
+  test_schritt KHLI_TEST_VOR_UNINSTALL_SH
+  # 5. KeyHelps uninstall.sh: stoppt den Dienst, entfernt Startskript, Verknüpfung und Ordner
   if [ -f "$ZIEL/keyhelp-setup/uninstall.sh" ]; then
     meldung "führe KeyHelps uninstall.sh aus"
     rc=0
     bash "$ZIEL/keyhelp-setup/uninstall.sh" 9>&- || rc=$?
     [ "$rc" -eq 0 ] || meldung "Warnung: uninstall.sh endete mit $rc"
   fi
-  # was uninstall.sh liegen lässt oder bei einem Abbruch übrig bliebe; läuft der Dienst danach noch, geht
-  # der Rückbau trotzdem weiter wie bis 0.4.15 (0.4.16)
-  dienst_anhalten || meldung "Warnung: $DIENST läuft nach dem Anhalten noch; der Rückbau geht weiter"
-  rm -f "/etc/init.d/$DIENST" "/usr/bin/keyhelp-php$PHP_KURZ" "$PIDDATEI"
+  # ab 0.4.18 erneut: laufen jetzt Prozesse aus dem Ordner (dessen Programm uninstall.sh meist schon gelöscht
+  # hat), endet der Rückbau hier; Zustand (RUECKBAU=begonnen), PID-Datei und Prüfwerkzeug bleiben für einen
+  # erneuten uninstall (D-001); bis 0.4.17 ging er weiter und endete mit Exit 0
+  pids=$(fpm_pids)
+  if [ -n "$pids" ]; then
+    fehler "nach KeyHelps uninstall.sh laufen noch Prozesse von $DIENST (PID $pids); Zustand (RUECKBAU=begonnen), PID-Datei und Prüfwerkzeug bleiben. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann 'khli-php56 uninstall' wiederholen" 1
+  fi
+  # was uninstall.sh liegen lässt oder bei einem Abbruch übrig bliebe
+  startskript_und_verknuepfung_entfernen
+  rm -f "$PIDDATEI"
   # taub für Signale, damit dieses Löschen nicht halb endet (0.4.9); einen halben Ordner aus einem Abbruch
   # in KeyHelps uninstall.sh erkennt der nächste uninstall an RUECKBAU=begonnen (0.4.10, I-43)
   ohne_signale rm -rf "$ZIEL"
@@ -1691,14 +2182,19 @@ uninstall_befehl() {
   if [ -f "$ZUSTAND/ordner-neu.txt" ]; then
     while read -r o; do rmdir "$o" 2>/dev/null || true; done < "$ZUSTAND/ordner-neu.txt"
   fi
-  werkzeug_entfernen
+  # ab 0.4.18 geht die tägliche Prüfung sofort, das Prüfwerkzeug erst nach den Paketen (D-007)
+  cron_entfernen
   systemctl daemon-reload 2>/dev/null 9>&- || true
-  # 5. Pakete
+  # 6. Pakete
   if [ "$behalten" = 0 ]; then pakete_entfernen; else meldung "Pakete bleiben (--pakete-behalten)"; fi
-  rm -rf "$ZUSTAND"
   if [ -n "$RUECKBAU_UNVOLLSTAENDIG" ]; then
-    fehler "deinstalliert bis auf Pakete, die stehen blieben (Liste: $RUECKBAU_UNVOLLSTAENDIG); sie bitte von Hand prüfen und entfernen" 1
+    # ab 0.4.18 bleiben Zustand und Prüfwerkzeug; ein erneuter uninstall prüft alles neu und führt nichts aus
+    # einer alten Liste aus (D-007); bis 0.4.17 waren beide danach gelöscht
+    zustand_setzen RUECKBAU=pakete_offen || meldung "Warnung: RUECKBAU=pakete_offen nicht geschrieben; ein erneuter uninstall setzt trotzdem fort"
+    fehler "deinstalliert bis auf Pakete, die stehen blieben (Liste: $RUECKBAU_UNVOLLSTAENDIG); Zustand und Prüfwerkzeug bleiben: 'khli-php56 uninstall' prüft erneut und entfernt, was dann geht, 'khli-php56 uninstall --pakete-behalten' schließt ohne sie ab" 1
   fi
+  werkzeug_entfernen
+  rm -rf "$ZUSTAND"
   meldung "deinstalliert; Protokolle und Sicherungen bleiben unter $PROTOKOLL_DIR"
 }
 
