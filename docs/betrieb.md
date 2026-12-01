@@ -1,6 +1,6 @@
 # Betrieb: PHP 5.6 für KeyHelp unter Debian 13
 
-Gilt für die Fassung 0.4.18 (in Vorbereitung): Installer `khli-php56.sh` 0.4.18, Ergänzungssatz 1.1.0, `install.sh` 1.2.0. Das aktuelle Release 0.4.17 hat Installer 0.4.17 und `install.sh` 1.1.1; wo sich 0.4.18 davon unterscheidet, steht im [CHANGELOG.md](../CHANGELOG.md). [English version](en/operation.md)
+Gilt für Release 0.4.18: Installer `khli-php56.sh` 0.4.18, Ergänzungssatz 1.1.0, `install.sh` 1.2.0. Was sich gegenüber 0.4.17 geändert hat, steht im [CHANGELOG.md](../CHANGELOG.md). [English version](en/operation.md)
 
 ## Kurzfassung
 
@@ -165,6 +165,7 @@ Nicht geändert werden Systembibliotheken, die Standard-PHP-Version, `/etc/ld.so
 | Meldung | Ursache | Abhilfe |
 |---|---|---|
 | `install.sh: FEHLER: die Signatur von SHA256SUMS ist ungültig` | Release verändert oder nicht von Retrowork | nichts installieren; Herkunft prüfen ([signatur.md](signatur.md)) |
+| `install.sh: FEHLER: SHA-256 von … ist …, laut signierter Liste …` | eine Datei des Releases weicht von der signierten Liste ab: verändert, beim Laden beschädigt, oder in der ersten Minute nach dem Erscheinen eines neuen Releases noch eine Datei des vorigen (GitHub leitet `releases/latest` dann kurz nicht für alle Dateien gleich weiter) | nichts wurde geändert; nach zwei Minuten noch einmal; bleibt es, nichts installieren und Retrowork melden |
 | `install.sh: FEHLER: dieses install.sh enthält keinen öffentlichen Schlüssel` | `install.sh` aus dem Repository statt aus einem Release | das `install.sh` aus einem Release nehmen |
 | `install.sh: FEHLER: Download gescheitert: …/SHA256SUMS (gibt es das Release?)` | kein Netz, GitHub nicht erreichbar oder das Release gibt es nicht | Netz prüfen, `--version` prüfen, sonst `--quelle` |
 | `install.sh: FEHLER: zweiter Kanal … nicht erreichbar` | Domain des zweiten Kanals nicht erreichbar | später noch einmal; ohne Prüfung der Freigabe nur mit `--ohne-zweiten-kanal` |

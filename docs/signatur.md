@@ -1,6 +1,6 @@
 # Signaturen und Manipulationsschutz
 
-Gilt für die Fassung 0.4.18 (in Vorbereitung): `install.sh` 1.2.0 und die Werkzeuge unter `werkzeuge/` (`freigabe-eintragen.sh` 1.3.0, `release-pruefen.sh` und `release-bauen.sh` 1.2.0). Was für ältere Fassungen von `install.sh` gilt, steht beim zweiten Kanal. [English version](en/signing.md)
+Gilt für Release 0.4.18: `install.sh` 1.2.0 und die Werkzeuge unter `werkzeuge/` (`freigabe-eintragen.sh` 1.3.0, `release-pruefen.sh` und `release-bauen.sh` 1.2.0). Was für ältere Fassungen von `install.sh` gilt, steht beim zweiten Kanal. [English version](en/signing.md)
 
 Ziel: Wer dieses Projekt installiert, soll prüfen können, dass ein Release von Retrowork kommt und nicht verändert wurde. Dafür gibt es Signaturen, keine verschlüsselte Lizenzabfrage; der Code bleibt lesbar.
 
@@ -94,7 +94,7 @@ Adresse: `https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/`, unabhän
 | Liste nicht erreichbar | Abbruch, Exit 5 |
 | `--ohne-zweiten-kanal` | Warnung, weiter; Freigabe und Widerruf bleiben ungeprüft, und keine Generation wird festgehalten |
 
-Ältere Fassungen von `install.sh`: Das `install.sh` 1.0.0 aus Release 0.4.15 warnt in diesen Fällen nur und startet trotzdem; wer es direkt aufruft, umgeht diese Sperre. Es beachtet aber einen Widerruf. `install.sh` 1.1.0 und 1.1.1 (Release 0.4.17) verlangen eine Zeile `# gueltig-bis` und lehnen eine Liste ohne sie mit Exit 3 ab („die Freigabeliste nennt keine Generation oder kein Ablaufdatum"); sobald die Liste ohne diese Zeile erscheint (mit 0.4.18), startet das `install.sh` aus 0.4.17 nichts mehr, außer mit `--ohne-zweiten-kanal`. Server mit 0.4.17 aktualisieren mit dem Befehl aus dem README, der das neueste `install.sh` lädt; festgehaltener Schlüssel und Generation bleiben dabei gültig. Releases ab 0.4.17 verlangen `install.sh` ab 1.1.0, Releases ab 0.4.18 ab 1.2.0.
+Ältere Fassungen von `install.sh`: Das `install.sh` 1.0.0 aus Release 0.4.15 warnt in diesen Fällen nur und startet trotzdem; wer es direkt aufruft, umgeht diese Sperre. Es beachtet aber einen Widerruf. `install.sh` 1.1.0 und 1.1.1 (Release 0.4.17) verlangen eine Zeile `# gueltig-bis` und lehnen eine Liste ohne sie mit Exit 3 ab („die Freigabeliste nennt keine Generation oder kein Ablaufdatum"); seit die Liste ohne diese Zeile erscheint (mit 0.4.18 am 01.12.2026), startet das `install.sh` aus 0.4.17 nichts mehr, außer mit `--ohne-zweiten-kanal`. Server mit 0.4.17 aktualisieren mit dem Befehl aus dem README, der das neueste `install.sh` lädt; festgehaltener Schlüssel und Generation bleiben dabei gültig. Releases ab 0.4.17 verlangen `install.sh` ab 1.1.0, Releases ab 0.4.18 ab 1.2.0.
 
 ## Was der Schutz nicht leistet
 

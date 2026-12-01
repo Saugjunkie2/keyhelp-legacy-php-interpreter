@@ -1,6 +1,6 @@
 # Signatures and tamper protection
 
-Applies to version 0.4.18 (being prepared): `install.sh` 1.2.0 and the tools in `werkzeuge/` (`freigabe-eintragen.sh` 1.3.0, `release-pruefen.sh` and `release-bauen.sh` 1.2.0). What applies to older versions of `install.sh` is described with the second channel. [Deutsche Fassung](../signatur.md)
+Applies to release 0.4.18: `install.sh` 1.2.0 and the tools in `werkzeuge/` (`freigabe-eintragen.sh` 1.3.0, `release-pruefen.sh` and `release-bauen.sh` 1.2.0). What applies to older versions of `install.sh` is described with the second channel. [Deutsche Fassung](../signatur.md)
 
 Goal: anyone installing this project can verify that a release comes from Retrowork and has not been modified. This is done with signatures, not with an encrypted license check; the code stays readable.
 
@@ -94,7 +94,7 @@ Address: `https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/`, independ
 | list unreachable | abort, exit 5 |
 | `--ohne-zweiten-kanal` | warning, continue; approval and revocation stay unchecked, and no generation is recorded |
 
-Older versions of `install.sh`: the `install.sh` 1.0.0 from release 0.4.15 only warns in these cases and starts anyway; calling it directly bypasses this block. It does honour a revocation, though. `install.sh` 1.1.0 and 1.1.1 (release 0.4.17) require a line `# gueltig-bis` and refuse a list without it with exit code 3 ("die Freigabeliste nennt keine Generation oder kein Ablaufdatum"); as soon as the list without this line appears (with 0.4.18), the `install.sh` from 0.4.17 no longer starts anything, except with `--ohne-zweiten-kanal`. Servers with 0.4.17 update with the command from the README, which downloads the newest `install.sh`; the pinned key and generation stay valid. Releases from 0.4.17 require `install.sh` 1.1.0 or later, releases from 0.4.18 require 1.2.0 or later.
+Older versions of `install.sh`: the `install.sh` 1.0.0 from release 0.4.15 only warns in these cases and starts anyway; calling it directly bypasses this block. It does honour a revocation, though. `install.sh` 1.1.0 and 1.1.1 (release 0.4.17) require a line `# gueltig-bis` and refuse a list without it with exit code 3 ("die Freigabeliste nennt keine Generation oder kein Ablaufdatum"); since the list without this line appeared (with 0.4.18 on 1 December 2026), the `install.sh` from 0.4.17 no longer starts anything, except with `--ohne-zweiten-kanal`. Servers with 0.4.17 update with the command from the README, which downloads the newest `install.sh`; the pinned key and generation stay valid. Releases from 0.4.17 require `install.sh` 1.1.0 or later, releases from 0.4.18 require 1.2.0 or later.
 
 ## What the protection does not cover
 

@@ -1,6 +1,6 @@
 # Operation: PHP 5.6 for KeyHelp on Debian 13
 
-Applies to version 0.4.18 (being prepared): installer `khli-php56.sh` 0.4.18, supplement 1.1.0, `install.sh` 1.2.0. The current release 0.4.17 has installer 0.4.17 and `install.sh` 1.1.1; where 0.4.18 differs from it is listed in [CHANGELOG.md](../../CHANGELOG.md). [Deutsche Fassung](../betrieb.md). The scripts print their messages in German; the German manual quotes them verbatim.
+Applies to release 0.4.18: installer `khli-php56.sh` 0.4.18, supplement 1.1.0, `install.sh` 1.2.0. What changed since 0.4.17 is listed in [CHANGELOG.md](../../CHANGELOG.md). [Deutsche Fassung](../betrieb.md). The scripts print their messages in German; the German manual quotes them verbatim.
 
 ## Summary
 
@@ -165,6 +165,7 @@ Not changed: system libraries, the default PHP version, `/etc/ld.so.conf.d` and 
 | Message (German) | Cause | Fix |
 |---|---|---|
 | `die Signatur von SHA256SUMS ist ungültig` | release modified or not from Retrowork | install nothing; check the origin ([signing.md](signing.md)) |
+| `SHA-256 von … ist …, laut signierter Liste …` | a file of the release differs from the signed list: modified, damaged while downloading, or, in the first minute after a new release appears, still a file of the previous one (GitHub then briefly does not redirect `releases/latest` the same way for all files) | nothing was changed; try again after two minutes; if it persists, install nothing and report it to Retrowork |
 | `dieses install.sh enthält keinen öffentlichen Schlüssel` | `install.sh` from the repository instead of a release | use the `install.sh` from a release |
 | `Download gescheitert: …/SHA256SUMS (gibt es das Release?)` | no network, GitHub unreachable or the release does not exist | check network and `--version`, otherwise `--quelle` |
 | `zweiter Kanal … nicht erreichbar` | domain of the second channel unreachable | try again later; without checking the approval only with `--ohne-zweiten-kanal` |
