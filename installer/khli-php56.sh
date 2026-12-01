@@ -32,7 +32,8 @@
 #              sich der neue Dienst dabei nicht anhalten, benennt die Rücknahme ab 0.4.18 nichts um: der neue
 #              Ordner bleibt mit STATUS=fehlerhaft und TAUSCH=offen, der bisherige im Arbeitsordner; laufen
 #              nach dem Anhalten nur noch Prozesse ohne Hauptprozess, wartet sie bis zu 30 Sekunden und
-#              startet den Dienst dann mit dem neuen Ordner wieder, damit die Websites laufen; reißt
+#              versucht dann, den Dienst mit dem neuen Ordner wieder zu starten; das scheitert, solange ein
+#              übriger Prozess den Socket eines Pools hält, und die Meldung sagt es; reißt
 #              eine Sitzung ohne Terminal ab, kommt kein Signal: der Lauf geht zu Ende und schreibt weiter
 #              ins Protokoll; nach SIGKILL oder Stromausfall holt der nächste update den bisherigen Ordner
 #              zurück, wenn das Ziel fehlt, sonst bleibt er mit Warnung liegen, bis uninstall ihn entfernt;
@@ -47,9 +48,10 @@
 #              den bisherigen Dienst wieder, bevor es abbricht; ohne Tabelle der Verknüpfungen im Zustand (vor
 #              0.4.18) baut es neu auf; eine ältere Fassung über eine neuere nur mit --aelter-erlauben
 #   check      Dateien, Verknüpfungen, Bibliotheken, Module, FPM-Konfiguration und Dienst, ab 0.4.18 auch
-#              Prozesse aus eigenen Arbeitsordnern; mit --cron nur Befunde (tägliche Prüfung über
-#              /etc/cron.d/khli-php56, cron schickt die Ausgabe an root); mit --module-merken (unter der
-#              Sperre) gelten Module, die gegenüber dem letzten Aufbau jetzt fehlen, als gewollt abgeschaltet
+#              Prozesse aus eigenen Arbeitsordnern, auch aus schon gelöschten; mit --cron nur Befunde
+#              (tägliche Prüfung über /etc/cron.d/khli-php56, cron schickt die Ausgabe an root); mit
+#              --module-merken (unter der Sperre) gelten Module, die gegenüber dem letzten Aufbau jetzt
+#              fehlen, als gewollt abgeschaltet
 #   uninstall  nur, wenn die geprüften Nutzungen fehlen (KeyHelps Domains, geplante Aufgaben und
 #              Standard-Interpreter, Pools, Crontabs, systemd-Units, dort reguläre Dateien und Verknüpfungen
 #              auf reguläre Dateien; unmittelbar vor dem Eingriff ein zweites Mal); andere Aufrufe von PHP 5.6,
@@ -106,15 +108,18 @@
 #        Nach den Nachprüfungen: Prozesse aus Resten prüfen update und uninstall, bevor sie den Dienst
 #        anhalten, und brechen dann ab, ohne ihn anzuhalten; check meldet sie als Befund (GP1-N03, GP2-N01);
 #        bleiben in der Rücknahme nach stop oder nach dem Beenden des Hauptprozesses nur andere Prozesse,
-#        wartet sie wie update bis zu 30 Sekunden, benennt sonst nichts um und startet den Dienst mit dem
-#        neuen Ordner wieder, die Meldung nennt den Stand (GP1-N02, GP2-N02); die Nutzungssuche unter
+#        wartet sie wie update bis zu 30 Sekunden, benennt sonst nichts um und versucht, den Dienst mit dem
+#        neuen Ordner wieder zu starten, die Meldung nennt den Stand (GP1-N02, GP2-N02); die Nutzungssuche unter
 #        systemd liest nur reguläre Dateien und Verknüpfungen auf reguläre Dateien, folgt keiner Verknüpfung
 #        auf einen Ordner und liest keine FIFOs, Geräte oder Sockets (GP1-N01, W-N01); Testschalter
 #        KHLI_TEST_RUECKNAHME_VOR_STOPP. Nach der Entscheidung zu den Abweichungen 8 und 9 der Nachbesserung:
 #        install und uninstall prüfen Prozesse aus Resten vor jeder Änderung (install vor Arbeitsordner,
 #        Paketen, Bau und Zustand, uninstall vor dem Zurücklegen eines bisherigen Ordners aus einem Rest und
 #        vor der Sicherung) und brechen dann ab; ein bisheriger Ordner in einem Rest, aus dem ein Prozess
-#        läuft, wird nie zurückgelegt, auch update bricht dann ab
+#        läuft, wird nie zurückgelegt, auch update bricht dann ab. Nach E-0093: reste_mit_prozessen meldet
+#        auch Prozesse aus einem schon gelöschten Rest (Programm mit " (deleted)"), so dass install, update,
+#        uninstall und check sie vor dem Anhalten sehen (GP2-N01); Kommentar und Meldung zum Neustart in der
+#        Rücknahme nennen den Socket eines Pools, den ein übriger Prozess noch hält (GP1-M02)
 # 0.4.17: Befunde der unabhängigen Gegenprüfung vom 26.11.2026 (docs/reviews/2026-11-26_gegenpruefung-
 #        drittpruefung.md): die Modulliste entsteht nur noch bei einem Aufbau aus dem Originalarchiv
 #        (install, voller Zweig von update), check --module-merken hält nur Module als gewollt
@@ -621,8 +626,8 @@ zuruecknehmen_ablauf() {
       # einer aus dem bisherigen Ordner in $ARBEIT2/alt läuft nach dem Zurücklegen wieder aus $ZIEL. Nach den
       # Nachprüfungen (GP1-N02, GP2-N02): dienst_anhalten und fpm_beenden warten wie in update bis zu 30
       # Sekunden auf Prozesse, die den Hauptprozess überleben (Rückgabe 2); enden sie, geht die Rücknahme weiter,
-      # sonst startet ruecknahme_angehalten den Dienst mit dem neuen Ordner wieder. fpm_beenden nur, solange ein
-      # Hauptprozess läuft (Rückgabe 1)
+      # sonst versucht ruecknahme_angehalten, den Dienst mit dem neuen Ordner wieder zu starten. fpm_beenden nur,
+      # solange ein Hauptprozess läuft (Rückgabe 1)
       test_schritt KHLI_TEST_RUECKNAHME_VOR_STOPP
       dienst_anhalten ziel || anh=$?
       if [ "$anh" = 1 ]; then anh=0; fpm_beenden || anh=$?; fi
@@ -707,8 +712,12 @@ ruecknahme_angehalten() {
   # stehen; der Zustand sagt fehlerhaft und behält TAUSCH=offen, so dass der nächste update neu aufbaut. Prüfwerkzeug
   # und Zustandsdateien bleiben, wie sie sind: sie gehören zum neuen Ordner. Nach den Nachprüfungen (GP1-N02,
   # GP2-N02): läuft der Hauptprozess noch, läuft der neue Dienst weiter; ist er beendet und laufen nur noch andere
-  # Prozesse aus dem neuen Ordner, startet die Rücknahme den Dienst mit dem neuen Ordner wieder, wenn er lief oder
-  # Pools da sind, damit die Websites laufen. Bis dahin blieb er dann aus, und die Meldung sagte, er laufe noch
+  # Prozesse aus dem neuen Ordner, versucht die Rücknahme, den Dienst mit dem neuen Ordner wieder zu starten, wenn er
+  # lief oder Pools da sind. Bis dahin blieb er dann aus, und die Meldung sagte, er laufe noch. Nach E-0093 (GP1-M02):
+  # der Neustart scheitert, solange ein übriger Prozess den Socket eines Pools hält; nach der Nachsicht (abgeleitet,
+  # nicht auf LAB getestet) erbt ein hängender Arbeitsprozess den Socket, PHP-FPM verweigert den Start, wenn sich der
+  # Socket schon verbinden lässt, und das ist der typische Fall, denn KeyHelps stop beendet sonst jeden Prozess bis
+  # hin zu KILL. Die Meldung sagt das dann
   local pids z="Zustand fehlerhaft, TAUSCH=offen" stand
   pids=$(fpm_pids ziel)
   TAUSCH_PHASE=""
@@ -721,7 +730,7 @@ ruecknahme_angehalten() {
   elif dienst_neu_starten; then
     stand="der Hauptprozess des neuen Dienstes war beendet, weitere Prozesse aus dem neuen Ordner liefen nach 30 Sekunden noch (PID ${pids:-?}); der Dienst ist mit dem neuen Ordner wieder gestartet"
   else
-    stand="der Hauptprozess des neuen Dienstes ist beendet, weitere Prozesse aus dem neuen Ordner laufen noch (PID ${pids:-?}), und der Dienst ließ sich nicht wieder starten (Abhilfe: die Prozesse beenden, dann systemctl restart $DIENST)"
+    stand="der Hauptprozess des neuen Dienstes ist beendet, weitere Prozesse aus dem neuen Ordner laufen noch (PID ${pids:-?}), und der Dienst ließ sich nicht wieder starten; das ist zu erwarten, solange einer dieser Prozesse den Socket eines Pools hält (Abhilfe: die Prozesse beenden, dann systemctl restart $DIENST)"
   fi
   meldung "Warnung: in der Rücknahme ließ sich der neue Dienst $DIENST nicht anhalten; nichts umbenannt: der neue Ordner bleibt unter $ZIEL, der bisherige liegt in $ARBEIT2/alt; $z; $stand"
   meldung "Anleitung: die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden; danach baut 'update' neu auf, der Rest mit dem bisherigen Ordner bleibt bis 'uninstall'. Oder den bisherigen Ordner von Hand zurücklegen, wenn die Prozesse beendet sind: 'systemctl stop $DIENST', 'mv -T $ZIEL $ARBEIT2/neu-fehlerhaft', 'mv -T $ARBEIT2/alt $ZIEL', 'systemctl restart $DIENST', dann 'update' (baut wegen TAUSCH=offen neu auf)"
@@ -1123,12 +1132,35 @@ reste_mit_prozessen() {
   # Nachprüfungen prüfen update und uninstall das, bevor sie den Dienst anhalten, und check meldet es als Befund: einen
   # solchen Prozess erfasst KeyHelps stop nicht, und bis dahin kostete er jeden Versuch eines update einen Ausfall
   # (GP1-N03, GP2-N01). Nach der Entscheidung zu den Abweichungen 8 und 9 prüfen install und uninstall es schon vor
-  # jeder Änderung
-  local d p aus=""
+  # jeder Änderung. Nach E-0093 (GP2-N01, Rest) auch Prozesse aus einem Rest, den es nicht mehr gibt, je "<Ordner>
+  # (gelöscht, PID ...)": 0.4.17 löschte Reste ohne Prüfung, und /proc/<PID>/exe zeigt dann den alten Pfad mit
+  # " (deleted)". dienst_anhalten zählte sie schon (fpm_pids ohne Argument), die Prüfungen davor und check nicht, und
+  # jedes update kostete wieder einen Ausfall von rund 30 Sekunden. Ein find über /proc wie in fpm_pids, dazu das Ziel
+  # der Verknüpfung; gibt es den Ordner noch, zählt er schon in der ersten Schleife (das * von -lname deckt dort
+  # " (deleted)" mit ab). Nur zum Erkennen, nie zum Beenden
+  local d p aus="" zeile ziel name i
+  local -a weg=() weg_pids=()
   for d in /opt/keyhelp/php/.khli-arbeit.*; do
     [ -d "$d" ] || continue
     p=$(fpm_pids "$d")
     [ -z "$p" ] || aus="$aus${aus:+; }$d (PID $p)"
+  done
+  while IFS= read -r zeile; do
+    p=${zeile%% *}
+    p=${p#/proc/}
+    [[ "$p" =~ ^[0-9]+$ ]] || continue
+    ziel=${zeile#* }
+    name=${ziel#/opt/keyhelp/php/.khli-arbeit.}
+    d=/opt/keyhelp/php/.khli-arbeit.${name%%/*}
+    if [ -e "$d" ]; then continue; fi
+    for i in "${!weg[@]}"; do
+      if [ "${weg[$i]}" = "$d" ]; then weg_pids[i]="${weg_pids[$i]} $p"; continue 2; fi
+    done
+    weg+=("$d")
+    weg_pids+=("$p")
+  done < <(find /proc -mindepth 2 -maxdepth 2 -name exe -lname '/opt/keyhelp/php/.khli-arbeit.*/*/sbin/* (deleted)' -printf '%h %l\n' 2>/dev/null || true)
+  for i in "${!weg[@]}"; do
+    aus="$aus${aus:+; }${weg[$i]} (gelöscht, PID ${weg_pids[$i]})"
   done
   printf '%s' "$aus"
 }
