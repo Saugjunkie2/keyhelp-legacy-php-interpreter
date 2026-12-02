@@ -50,7 +50,7 @@
 #              0.4.18) baut es neu auf; eine ältere Fassung über eine neuere nur mit --aelter-erlauben
 #   status     Zustand, PHP-Fassung laut Originalpaket, Dienst und tägliche Prüfung; ab 0.4.19 ohne ein Programm aus
 #              dem Ordner zu starten
-#   check      Teilprüfung:Ergänzungssatz, die sieben geänderten Dateien, Programme, Verknüpfungen im Ordner,
+#   check      Teilprüfung: Ergänzungssatz, die sieben geänderten Dateien, Programme, Verknüpfungen im Ordner,
 #              Bibliotheken, Module, FPM-Konfiguration und Dienst, ab 0.4.18 auch Prozesse aus eigenen
 #              Arbeitsordnern, auch aus schon gelöschten; nicht gegen ein Sollmanifest geprüft sind die übrigen
 #              Dateien des Originalpakets und etc/ (bewusst offen); ab 0.4.19 laufen ldd, php -m und php-fpm -t
@@ -116,7 +116,23 @@
 #        Meldung nennt, was bleibt, Testabbruch ersetzen_<Datei> (R-03, teilweise); die Nutzungsprüfung prüft das
 #        Format von keyhelp.domains.php_version, meldet laufende Prozesse aus bin/ und sucht auch unter
 #        /run/systemd/system, /run/systemd/transient und den Units für Benutzer (R-04, teilweise); der Kopf nennt
-#        check eine Teilprüfung (Abschnitt 8.2, Punkt 1)
+#        check eine Teilprüfung (Abschnitt 8.2, Punkt 1). Nach den zwei Gegenproben (E-0104): ein leerer Wert in
+#        keyhelp.domains.php_version ist zulässig (Standard-Interpreter, GP2-01); aus dem Block eines abgebrochenen
+#        apt-Laufs gelten nur Pakete als eigene, die bei der Auflösung installiert sind oder in einem Zwischenzustand
+#        stehen, und keins, das ein späterer Block eines anderen Laufs installiert (GP1-01); reicht das apt-Protokoll
+#        nicht bis zur Zeit eines offenen Laufs zurück, ist er nicht belegbar (RUECKBAU=pakete_offen, GP1-04, GP2-07);
+#        Pläne aus einem abgebrochenen Lauf von 0.4.17 oder 0.4.18 (.manuell-vorher-lauf) werden gegen die Blöcke mit
+#        Khli::Lauf= belegt, nicht Belegtes bleibt stehen und wird gemeldet (pakete-unbelegt.txt, GP1-07, GP2-03); der
+#        Aufbau hält die SHA-256 aller Dateien unter bin/, sbin/ und lib/php/extensions/ fest (dateien.sha256,
+#        DATEIEN_SHA256), check vergleicht sie vor jeder Laufzeitprüfung, eine zusätzliche Datei ist ein Hinweis, und
+#        der leichte Zweig verlangt die Tabelle (GP1-03); exe_pids wertet Exit-Code und Fehlerausgabe von find getrennt
+#        aus (GP1-05, GP2-09); die Herkunft verlangt Debian oder Debian-Security mit Fassung 13 oder trixie (GP1-08);
+#        Verknüpfungen unter etc/php-fpm.d/ und var/ sind keine neuen, nur ein Hinweis (GP2-05); das Kennzeichen einer
+#        nicht prüfbaren Suche heißt "unbekannt" statt "?", vor jeder Änderung bricht es mit Exit 4 und eigener Meldung
+#        ab (GP2-06); ein im selben Lauf geschriebener Vermerk RUECKBAU=begonnen kommt zurück, wenn noch nichts entfernt
+#        ist, Testabbruch rueckbau_nach_vermerk (GP2-08); check ohne Prozessersetzung (GP1-09); --module-merken
+#        übernimmt nur ohne andere Befunde, jede Zeile auf stderr von php -m ist eine Warnung (GP1-12); update und
+#        uninstall entfernen Kopien .khli-neu auch neben Prüfwerkzeug und Cron-Datei (GP2-10)
 # 0.4.18: Befunde der Drittprüfung vom 27.11.2026 (D-001 bis D-035) und der zwei Gegenproben danach (GP1, GP2):
 #        Prozesse des Dienstes über /proc, auch ohne PID-Datei, mit Arbeitsprozessen und gelöschtem Programm;
 #        uninstall hält den Dienst vor KeyHelps uninstall.sh an, entfernt nichts, solange einer läuft, und
@@ -317,7 +333,8 @@ DOWNLOAD_MAX_BYTE=268435456
 DOWNLOAD_MAX_SEKUNDEN=600
 # Dateien im Zustand, die update vor dem Tausch festhält und die Rücknahme zurücklegt, samt dem Vermerk, dass
 # es sie nicht gab (0.4.18, D-022, D-020)
-ZUSTAND_DATEIEN_TAUSCH="module.txt module-ohne.txt verknuepfungen.tsv"
+# ab 0.4.19 nach den Gegenproben auch die Tabelle der Originaldateien (GP1-03)
+ZUSTAND_DATEIEN_TAUSCH="module.txt module-ohne.txt verknuepfungen.tsv dateien.sha256"
 # KeyHelps uninstall.sh und das incl.sh, das es lädt, wie im Originalpaket (ORIGINAL_SHA256); nur dann läuft es
 # beim Rückbau, sonst übernimmt der eigene Rückbau (0.4.19, F-01). Mit einem neuen Originalpaket neu bestimmen
 KEYHELP_UNINSTALL_SHA256=5d229ca4b67349aa9163404257d872b8d40934bc24c37ae7d528f15f98d87340
@@ -375,6 +392,10 @@ DIENST_STAND=""
 # außerhalb der Rücknahme (im Aufräumen)
 STOPP_PHASE=""
 STOPP_LIEF=0
+# GP2-08: RUECKBAU vor diesem Lauf und ob dieser Lauf RUECKBAU=begonnen geschrieben hat
+RUECKBAU_VORHER=""
+RUECKBAU_ZIEL_VORHER=""
+RUECKBAU_NEU=0
 DIENST_TAUB=0
 # check: Ende der Gesamtfrist (Sekunden der Shell), Frist je Aufruf und die geprüfte Modulliste aus dem einen php -m,
 # leer, solange php -m nicht ohne Warnung endete (0.4.19, F-08, F-09)
@@ -441,42 +462,77 @@ exe_pids() {
   # $1 Format für find -printf ('%h' oder '%h %l'), Rest: Bedingungen für find (-lname ...); gibt je Treffer die
   # Ausgabe ohne /proc/ davor aus, bei '%h' durch Leerzeichen getrennt, sonst zeilenweise. Ab 0.4.19 (F-07): ist /proc
   # nicht prüfbar oder meldet find einen anderen Fehler als "No such file or directory" für einen einzelnen Prozess
-  # (er endete während der Suche, ein Zombie, ein Kernel-Thread), steht "?" in der Ausgabe; bis 0.4.18 verwarf
-  # 2>/dev/null || true jeden Fehler, und ein nicht lesbarer Prozessbaum sah aus wie ein leerer
-  local fmt=$1 aus z p treffer="" unklar=0
+  # (er endete während der Suche, ein Zombie, ein Kernel-Thread), steht das Kennzeichen "unbekannt" in der Ausgabe; bis
+  # 0.4.18 verwarf 2>/dev/null || true jeden Fehler, und ein nicht lesbarer Prozessbaum sah aus wie ein leerer. Nach den
+  # Gegenproben (GP1-05, GP2-09, GP2-06): stdout und stderr von find getrennt (eine Meldung fiel sonst mitten in eine
+  # Trefferzeile), der Exit-Code zählt (ab 128, durch ein Signal, oder ungleich 0 ohne geduldete Meldung heißt
+  # unvollständig), und das Kennzeichen ist kein Glob-Zeichen mehr ("?" wurde in einer Schleife zu einem Dateinamen)
+  local fmt=$1 aus z p treffer="" unklar=0 rc=0 n=0 fdatei grund=""
   local re='^find: [^/]*/proc/[0-9]+(/[A-Za-z_]+)?[^:]*: No such file or directory$'
   shift
   if ! proc_pruefbar; then
-    printf '?'
+    printf 'unbekannt'
     return 0
   fi
-  aus=$(LC_ALL=C find /proc -mindepth 2 -maxdepth 2 -name exe \( "$@" \) -printf "P$fmt\n" 2>&1 || true)
+  if ! fdatei=$(mktemp 2>/dev/null); then
+    meldung "Warnung: Suche über /proc nicht prüfbar (keine temporäre Datei)" >&2
+    printf 'unbekannt'
+    return 0
+  fi
+  aus=$(LC_ALL=C find /proc -mindepth 2 -maxdepth 2 -name exe \( "$@" \) -printf "$fmt\n" 2> "$fdatei") || rc=$?
+  while IFS= read -r z || [ -n "$z" ]; do
+    [ -n "$z" ] || continue
+    n=$((n + 1))
+    if ! [[ "$z" =~ $re ]]; then unklar=1; grund=${grund:-$z}; fi
+  done < "$fdatei"
+  rm -f "$fdatei"
+  if [ "$rc" -ge 128 ] || { [ "$rc" != 0 ] && [ "$n" = 0 ]; }; then
+    unklar=1
+    grund=${grund:-find endete mit Exit $rc ohne Meldung}
+  fi
   while IFS= read -r z; do
     case "$z" in
-      "") ;;
-      P/proc/*)
-        p=${z#P/proc/}
+      /proc/*)
+        p=${z#/proc/}
         if [[ "${p%% *}" =~ ^[0-9]+$ ]]; then
           if [ "$fmt" = '%h' ]; then treffer="$treffer${treffer:+ }$p"; else treffer="$treffer$p"$'\n'; fi
+        else
+          unklar=1; grund=${grund:-unerwartete Ausgabe von find}
         fi ;;
-      *) [[ "$z" =~ $re ]] || unklar=1 ;;
+      "") ;;
+      *) unklar=1; grund=${grund:-unerwartete Ausgabe von find} ;;
     esac
   done <<< "$aus"
   if [ "$unklar" = 1 ]; then
-    meldung "Warnung: die Suche über /proc meldet Fehler ($(grep -v '^P/proc/' <<< "$aus" | grep -vE "$re" | head -n 1 | cut -c1-200)); sie gilt als nicht prüfbar" >&2
-    if [ "$fmt" = '%h' ]; then treffer="$treffer${treffer:+ }?"; else treffer="$treffer?"$'\n'; fi
+    meldung "Warnung: Suche über /proc nicht prüfbar ($(printf '%s' "$grund" | cut -c1-200)); sie gilt als unvollständig" >&2
+    if [ "$fmt" = '%h' ]; then treffer="$treffer${treffer:+ }unbekannt"; else treffer="${treffer}unbekannt"$'\n'; fi
   fi
   printf '%s' "$treffer"
+}
+
+pruefung_unsicher() {
+  # $1 Ergebnis von fpm_pids oder reste_mit_prozessen, $2 was nicht geschah: bricht mit Exit 4 ab, wenn die Suche über
+  # /proc nicht prüfbar war (Kennzeichen "unbekannt"); 0.4.19 nach den Gegenproben (GP2-06), bis dahin hieß es Exit 1 und
+  # "aus Resten abgebrochener Läufe laufen Prozesse"
+  case " $1 " in
+    *unbekannt*) fehler "die Suche über /proc ist nicht prüfbar (siehe die Warnung oben); $2${PROTOKOLL:+ (Protokoll $PROTOKOLL)}" 4 ;;
+  esac
+  return 0
 }
 
 fpm_hauptprozess() {
   # 0, wenn der Dienst aus $ZIEL läuft: sein Hauptprozess aus der PID-Datei (fpm_laeuft) oder ein Prozess aus
   # $ZIEL/sbin/, der seine Sitzung führt. PHP-FPM ruft als Hauptprozess setsid auf (fpm_unix_init_main), seine
   # Arbeitsprozesse erben die Sitzung und führen sie nicht, auch nicht nach dem Ende des Hauptprozesses (0.4.18 nach
-  # den Gegenproben, GP2-01). Gelesen wird nur /proc/<PID>/stat, keine Befehlszeile
+  # den Gegenproben, GP2-01). Gelesen wird nur /proc/<PID>/stat, keine Befehlszeile. Ab 0.4.19 nach den Gegenproben
+  # (GP2-06) über ein Array ohne Globbing; ein nicht numerischer Eintrag ("unbekannt") gilt als kein bekannter
+  # Hauptprozess, die Aufrufer versuchen dann den Neustart
   local p s
+  local -a liste=()
   if fpm_laeuft; then return 0; fi
-  for p in $(fpm_pids ziel); do
+  read -r -a liste <<< "$(fpm_pids ziel)" || true
+  for p in "${liste[@]}"; do
+    [[ "$p" =~ ^[0-9]+$ ]] || continue
     { read -r s < "/proc/$p/stat"; } 2>/dev/null || continue
     # Felder nach dem Namen in Klammern: Zustand, Elternprozess, Prozessgruppe, Sitzung
     s=${s##*) }
@@ -891,6 +947,14 @@ aufraeumen() {
     DIENST_TAUB=1
     dienst_nach_abbruch "$STOPP_LIEF"
     DIENST_TAUB=0
+    # nach den Gegenproben (GP2-08): einen in diesem Lauf geschriebenen Vermerk RUECKBAU=begonnen zurücksetzen
+    if [ "$RUECKBAU_NEU" = 1 ]; then
+      if zustand_setzen "RUECKBAU=$RUECKBAU_VORHER" "RUECKBAU_ZIEL=$RUECKBAU_ZIEL_VORHER"; then
+        meldung "Vermerk RUECKBAU=begonnen zurückgesetzt, weil noch nichts entfernt ist"
+      else
+        meldung "Warnung: Vermerk RUECKBAU=begonnen nicht zurückgesetzt; ein erneuter uninstall setzt den Rückbau fort"
+      fi
+    fi
     meldung "Abbruch nach dem Anhalten des Dienstes und vor dem Rückbau (Exit $rc); nichts entfernt, $DIENST_STAND"
   fi
   if [ -n "$ARBEIT" ]; then ohne_signale rm -rf "$ARBEIT"; fi
@@ -1156,53 +1220,107 @@ installiert_liste() { dpkg-query -W -f='${db:Status-Status} ${Package}\n' | awk 
 manuell_liste() { apt-mark showmanual | sort -u; }
 elf_runpath() { patchelf --print-rpath "$1"; }
 
+apt_protokoll() {
+  # Inhalt von /var/log/apt/history.log und den rotierten Dateien (history.log.N, history.log.N.gz) hintereinander, in
+  # beliebiger Reihenfolge (die Auswertung ordnet über Start-Date). Rückgabe 1, wenn eine vorhandene Datei nicht lesbar
+  # ist, 2, wenn es keine gibt (0.4.19, F-04)
+  local f da=0
+  for f in /var/log/apt/history.log /var/log/apt/history.log.*; do
+    [ -e "$f" ] || continue
+    da=1
+    zcat -f -- "$f" || return 1
+    echo
+  done
+  [ "$da" = 1 ] || return 2
+  return 0
+}
+
 lauf_pakete() {
   # Pakete, die der apt-Lauf mit der Kennung $1 laut apt-Protokoll installiert hat (Zeile Install: im Block, dessen
   # Commandline die Kennung als eigenes Wort enthält), je Zeile Name und "manuell" oder "auto" (apt hält die ausdrücklich
-  # angeforderten als manuell fest). Ab 0.4.19 auch aus den rotierten Dateien history.log.N und history.log.N.gz (F-04).
-  # apt schreibt Start-Date, Commandline und Install zu Beginn der dpkg-Phase, bevor dpkg etwas ändert, End-Date erst am
-  # Ende (auf LAB real getestet am 01.12.2026, apt 3.0.4, Abbruch mit SIGKILL an fünf Stellen): ein Paket, das ein Lauf
-  # angefasst haben kann, steht in seinem Block, und ohne Block hat er nichts installiert. Rückgabe 1, wenn eine
-  # vorhandene Datei nicht lesbar ist
-  local f aus
-  for f in /var/log/apt/history.log /var/log/apt/history.log.*; do
-    [ -e "$f" ] || continue
-    aus=$(zcat -f -- "$f" | awk -v k="Khli::Lauf=$1" '
-      /^Start-Date:/ { eigen = 0 }
-      /^Commandline:/ { n = split($0, w, " "); for (i = 1; i <= n; i++) if (w[i] == k) eigen = 1 }
-      eigen && /^Install: / {
-        s = substr($0, 10)
-        n = split(s, t, /\), /)
-        for (i = 1; i <= n; i++) {
-          nm = t[i]; sub(/ .*/, "", nm); sub(/:.*/, "", nm)
-          if (nm != "") print nm, (index(t[i], "automatic") ? "auto" : "manuell")
-        }
-      }') || return 1
-    [ -z "$aus" ] || printf '%s\n' "$aus"
-  done
-  return 0
+  # angeforderten als manuell fest); mit $1 = "*" aus allen Blöcken mit einer Kennung Khli::Lauf= (Pläne aus 0.4.17 und
+  # 0.4.18 belegen, GP1-07). Ab 0.4.19 auch aus den rotierten Dateien (F-04). apt schreibt Start-Date, Commandline und
+  # Install zu Beginn der dpkg-Phase, bevor dpkg etwas ändert, End-Date erst am Ende (auf LAB real getestet am
+  # 01.12.2026, apt 3.0.4, Abbruch mit SIGKILL an fünf Stellen): ein Paket, das ein Lauf angefasst haben kann, steht in
+  # seinem Block. Nach den Gegenproben (GP1-01): ein Paket, das ein späterer Block eines anderen Laufs in Install: nennt,
+  # gehört nicht mehr dazu, denn installiert hat es dann dieser. Rückgabe 0: Block gefunden, oder kein Block, und das
+  # Protokoll reicht bis zur Zeit des Laufs zurück (er hat nichts installiert); 2: kein Block, und das Protokoll reicht
+  # nicht so weit zurück oder fehlt (nicht belegbar, GP1-04, GP2-07; bis dahin hieß das "nichts installiert"); 1: eine
+  # Datei ist nicht lesbar
+  local text rc=0 aus alt lauf_s alt_s k=$1 z
+  text=$(apt_protokoll) || rc=$?
+  [ "$rc" != 1 ] || return 1
+  aus=$(awk -v k="Khli::Lauf=$k" -v alle="$([ "$k" = '*' ] && echo 1 || echo 0)" '
+    /^Start-Date:/ { sd = substr($0, 13); eigen = 0; if (alt == "" || sd < alt) alt = sd }
+    /^Commandline:/ {
+      n = split($0, w, " ")
+      for (i = 1; i <= n; i++) if (w[i] == k || (alle && index(w[i], "Khli::Lauf=") == 1)) eigen = 1
+      if (eigen) gefunden = 1
+    }
+    /^Install: / {
+      s = substr($0, 10)
+      n = split(s, t, /\), /)
+      for (i = 1; i <= n; i++) {
+        nm = t[i]; sub(/ .*/, "", nm); sub(/:.*/, "", nm)
+        if (nm == "") continue
+        if (eigen) {
+          if (!(nm in mein) || sd > mein[nm]) { mein[nm] = sd; art[nm] = index(t[i], "automatic") ? "auto" : "manuell" }
+        } else if (!(nm in fremd) || sd > fremd[nm]) fremd[nm] = sd
+      }
+    }
+    END {
+      printf "#alt %s\n", alt
+      if (gefunden) print "#block"
+      for (nm in mein) if (!(nm in fremd) || fremd[nm] <= mein[nm]) print nm, art[nm]
+    }' <<< "$text")
+  alt=$(sed -n 's/^#alt //p' <<< "$aus")
+  if grep -qx '#block' <<< "$aus"; then
+    grep -v '^#' <<< "$aus" | sed '/^$/d' || true
+    return 0
+  fi
+  [ "$k" != '*' ] || return 0
+  # kein Block: belegt "nichts installiert" nur, wenn das älteste Start-Date (Ortszeit) nicht nach der Zeit in der Kennung
+  # (UTC, JJJJMMTTTHHMMSSZ) liegt
+  z=${k%%-*}
+  lauf_s=$(date -u -d "${z:0:4}-${z:4:2}-${z:6:2} ${z:9:2}:${z:11:2}:${z:13:2}" +%s 2>/dev/null || true)
+  alt_s=$(date -d "$alt" +%s 2>/dev/null || true)
+  if [ -n "$alt" ] && [[ "$lauf_s" =~ ^[0-9]+$ ]] && [[ "$alt_s" =~ ^[0-9]+$ ]] && [ "$alt_s" -le "$lauf_s" ]; then
+    return 0
+  fi
+  return 2
 }
 
 lauf_uebernehmen() {
   # $1 Kennung eines apt-Laufs, $2 seine Pakete (Ausgabe von lauf_pakete): sie gelten als eigene (pakete-geplant.txt),
   # ihre Markierung "manuell" kommt nach manuell-nachher.txt, die installierten nach pakete-neu.txt und solche in einem
   # Zwischenzustand (etwa unpacked nach einem Abbruch) nach pakete-rest.txt; danach ist der Lauf nicht mehr offen. Jeder
-  # Schritt lässt sich wiederholen (sort -u). Rückgabe 1, wenn etwas nicht geschrieben werden kann (0.4.19, F-04)
-  local lauf=$1 eigen=$2 namen p
-  namen=$(awk '{print $1}' <<< "$eigen" | sed '/^$/d' | sort -u)
+  # Schritt lässt sich wiederholen (sort -u). Rückgabe 1, wenn etwas nicht geschrieben werden kann (0.4.19, F-04). Nach
+  # den Gegenproben (GP1-01) nur Pakete, die jetzt installiert sind oder in einem Zwischenzustand stehen: ein Paket aus
+  # dem Block, das der Lauf nie entpackt hat (Abbruch vor dpkg) und das seitdem ein anderer installiert hat, galt sonst
+  # samt Markierung als eigenes. Eine Installation direkt mit dpkg dazwischen bleibt eine Grenze (kein Block)
+  local lauf=$1 eigen=$2 namen="" n p st nicht=""
+  for p in $(awk '{print $1}' <<< "$eigen" | sed '/^$/d' | sort -u); do
+    st=$(paket_stand "$p")
+    case "$st" in
+      config-files|not-installed|fehlt) nicht="$nicht $p" ;;
+      *) namen="$namen$p"$'\n' ;;
+    esac
+  done
+  namen=$(sed '/^$/d' <<< "$namen")
+  [ -z "$nicht" ] || meldung "Hinweis: im Block des apt-Laufs $lauf, aber nicht installiert, deshalb nicht als eigene geführt:$nicht"
   if [ -n "$namen" ]; then
     { cat "$ZUSTAND/pakete-geplant.txt" 2>/dev/null; printf '%s\n' "$namen"; } | sed '/^$/d' | sort -u > "$ZUSTAND/.liste" \
       && mv -fT "$ZUSTAND/.liste" "$ZUSTAND/pakete-geplant.txt" || return 1
-    { cat "$ZUSTAND/manuell-nachher.txt" 2>/dev/null; awk '$2 == "manuell" {print $1}' <<< "$eigen"; } | sed '/^$/d' | sort -u > "$ZUSTAND/.liste" \
+    { cat "$ZUSTAND/manuell-nachher.txt" 2>/dev/null; awk -v b="$namen" 'BEGIN { m = split(b, x, "\n"); for (i = 1; i <= m; i++) s[x[i]] = 1 } $2 == "manuell" && ($1 in s) {print $1}' <<< "$eigen"; } | sed '/^$/d' | sort -u > "$ZUSTAND/.liste" \
       && mv -fT "$ZUSTAND/.liste" "$ZUSTAND/manuell-nachher.txt" || return 1
-    { cat "$ZUSTAND/pakete-neu.txt" 2>/dev/null; installiert_liste | comm -12 - <(printf '%s\n' "$namen"); } | sed '/^$/d' | sort -u > "$ZUSTAND/.liste" \
+    { cat "$ZUSTAND/pakete-neu.txt" 2>/dev/null; installiert_liste | grep -xF -f <(printf '%s\n' "$namen") || true; } | sed '/^$/d' | sort -u > "$ZUSTAND/.liste" \
       && mv -fT "$ZUSTAND/.liste" "$ZUSTAND/pakete-neu.txt" || return 1
-    for p in $namen; do
-      case "$(paket_stand "$p")" in
-        installed|config-files|not-installed|fehlt) ;;
-        *) printf '%s\n' "$p" >> "$ZUSTAND/pakete-rest.txt" || return 1 ;;
+    while IFS= read -r n; do
+      case "$(paket_stand "$n")" in
+        installed) ;;
+        *) printf '%s\n' "$n" >> "$ZUSTAND/pakete-rest.txt" || return 1 ;;
       esac
-    done
+    done <<< "$namen"
   fi
   if [ -f "$ZUSTAND/apt-offen.txt" ]; then
     { grep -vxF -- "$lauf" "$ZUSTAND/apt-offen.txt" || true; } > "$ZUSTAND/.liste" && mv -fT "$ZUSTAND/.liste" "$ZUSTAND/apt-offen.txt" || return 1
@@ -1211,24 +1329,61 @@ lauf_uebernehmen() {
   return 0
 }
 
+altlauf_belegen() {
+  # nach den Gegenproben (GP1-07, GP2-03): 0.4.17 und 0.4.18 schrieben den Plan eines apt-Laufs vor apt nach
+  # pakete-geplant.txt und manuell-nachher.txt und hielten dabei .manuell-vorher-lauf fest, das erst nach dem Abgleich mit
+  # dem apt-Protokoll verschwand. Liegt es noch, brach ein solcher Lauf ab: jedes installierte oder nicht fertig
+  # installierte Paket aus pakete-geplant.txt bleibt nur eigen, wenn es in einem Block mit Khli::Lauf= steht (beide gaben
+  # die Kennung mit) und kein späterer Block eines anderen Laufs es installiert hat; sonst kommt es aus beiden Listen nach
+  # pakete-unbelegt.txt, bleibt stehen und macht den Rückbau unvollständig. Rückgabe 1, wenn das Protokoll nicht lesbar
+  # ist oder der Zustand nicht geschrieben werden kann
+  local belegt p st behalten="" weg=""
+  [ -e "$ZUSTAND/.manuell-vorher-lauf" ] || return 0
+  belegt=$(lauf_pakete '*') || return 1
+  belegt=$(awk '{print $1}' <<< "$belegt")
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    st=$(paket_stand "$p")
+    case "$st" in
+      config-files|not-installed|fehlt) behalten="$behalten$p"$'\n' ;;
+      *) if grep -qxF -- "$p" <<< "$belegt"; then behalten="$behalten$p"$'\n'; else weg="$weg$p"$'\n'; fi ;;
+    esac
+  done < "$ZUSTAND/pakete-geplant.txt"
+  if [ -n "$weg" ]; then
+    printf '%s' "$behalten" | sed '/^$/d' | sort -u > "$ZUSTAND/.liste" && mv -fT "$ZUSTAND/.liste" "$ZUSTAND/pakete-geplant.txt" || return 1
+    { grep -vxF -f <(printf '%s' "$weg") "$ZUSTAND/manuell-nachher.txt" 2>/dev/null || true; } > "$ZUSTAND/.liste" && mv -fT "$ZUSTAND/.liste" "$ZUSTAND/manuell-nachher.txt" || return 1
+    { cat "$ZUSTAND/pakete-unbelegt.txt" 2>/dev/null; printf '%s' "$weg"; } | sed '/^$/d' | sort -u > "$ZUSTAND/.liste" && mv -fT "$ZUSTAND/.liste" "$ZUSTAND/pakete-unbelegt.txt" || return 1
+    meldung "Hinweis: Plan aus einem abgebrochenen Lauf einer früheren Fassung ohne Beleg im apt-Protokoll, deshalb nicht als eigene geführt: $(tr '\n' ' ' <<< "$weg")"
+  fi
+  rm -f "$ZUSTAND/.manuell-vorher-lauf" "$ZUSTAND/.vorher" "$ZUSTAND/.eigen" "$ZUSTAND/.fremd-geplant" || return 1
+  return 0
+}
+
 offene_laeufe_aufloesen() {
   # belegt die offenen apt-Läufe aus apt-offen.txt nach dem apt-Protokoll (lauf_pakete, lauf_uebernehmen): ein Lauf, der
   # abbrach, bevor sein Ergebnis übernommen war (Signal, SIGKILL, Fehler von apt-get). Ohne Block hat er nichts
-  # installiert. Rückgabe 1, wenn das Protokoll nicht lesbar ist oder der Zustand nicht geschrieben werden kann; die Läufe
-  # bleiben dann offen (0.4.19, F-04)
-  local laeufe lauf eigen rc=0
-  [ -s "$ZUSTAND/apt-offen.txt" ] || return 0
+  # installiert, aber nach den Gegenproben nur, wenn das Protokoll bis zu seiner Zeit zurückreicht; sonst ist er nicht
+  # belegbar und bleibt offen (GP1-04, GP2-07). Zuerst Pläne aus 0.4.17 und 0.4.18 (altlauf_belegen, GP1-07). Rückgabe 1,
+  # wenn ein Lauf offen bleibt (Protokoll nicht lesbar, nicht belegbar, Zustand nicht schreibbar) (0.4.19, F-04)
+  local laeufe lauf eigen rc=0 lrc
+  if ! altlauf_belegen; then
+    meldung "Warnung: Plan aus einem abgebrochenen Lauf einer früheren Fassung nicht belegt (apt-Protokoll oder Zustand nicht lesbar)"
+    rc=1
+  fi
+  [ -s "$ZUSTAND/apt-offen.txt" ] || return "$rc"
   laeufe=$(cat "$ZUSTAND/apt-offen.txt") || return 1
   while IFS= read -r lauf; do
     [ -n "$lauf" ] || continue
-    if ! eigen=$(lauf_pakete "$lauf"); then
-      meldung "Warnung: apt-Protokoll nicht lesbar; der abgebrochene apt-Lauf $lauf bleibt offen"
-      rc=1; continue
-    fi
+    lrc=0
+    eigen=$(lauf_pakete "$lauf") || lrc=$?
+    case "$lrc" in
+      1) meldung "Warnung: apt-Protokoll nicht lesbar; der abgebrochene apt-Lauf $lauf bleibt offen"; rc=1; continue ;;
+      2) meldung "Warnung: der abgebrochene apt-Lauf $lauf ist nicht belegbar: kein Block im apt-Protokoll, und das Protokoll reicht nicht bis zu seiner Zeit zurück (rotiert, gelöscht oder abgeschaltet); was er installiert hat, bleibt stehen"; rc=1; continue ;;
+    esac
     if [ -z "$eigen" ]; then
       meldung "Hinweis: der abgebrochene apt-Lauf $lauf hat keinen Block im apt-Protokoll; er hat nichts installiert"
     else
-      meldung "abgebrochener apt-Lauf $lauf laut apt-Protokoll: $(awk '{print $1}' <<< "$eigen" | sort -u | tr '\n' ' ')gelten als eigene"
+      meldung "abgebrochener apt-Lauf $lauf laut apt-Protokoll: $(awk '{print $1}' <<< "$eigen" | sort -u | tr '\n' ' ')stehen in seinem Block"
     fi
     if ! lauf_uebernehmen "$lauf" "$eigen"; then
       meldung "Warnung: Zustand nicht schreibbar; der abgebrochene apt-Lauf $lauf bleibt offen"
@@ -1260,10 +1415,16 @@ herkunft_auswerten() {
       quelle=${BASH_REMATCH[2]}
       quelle=${quelle% \[*\]}
     fi
+    # nach den Gegenproben (GP1-08): Herkunft Debian oder Debian-Security und Fassung 13 (13, 13.2, 13-updates) oder Suite
+    # trixie; Quellen von Debian 12, testing oder unstable gelten als fremd
     debian=0
     while IFS= read -r e; do
       e=${e# }
-      case "$e" in Debian:*|Debian-Security:*) debian=1 ;; esac
+      case "$e" in
+        Debian:*|Debian-Security:*)
+          e=${e#*:}
+          if [[ "${e%%/*}" =~ ^13([.-]|$) ]] || [[ "${e#*/}" =~ ^trixie ]]; then debian=1; fi ;;
+      esac
     done <<< "${quelle//,/$'\n'}"
     zeilen="$zeilen$name"$'\t'"$fassung"$'\t'"$quelle"$'\n'
     kurz="$kurz${kurz:+; }$name $fassung ($quelle)"
@@ -1272,7 +1433,7 @@ herkunft_auswerten() {
   [ -n "$zeilen" ] || return 0
   printf '%s' "$zeilen" >> "$ZUSTAND/pakete-herkunft.txt" || meldung "Warnung: Herkunft der Pakete nicht in den Zustand geschrieben"
   meldung "Herkunft laut apt: $kurz"
-  [ -z "$fremd" ] || meldung "Warnung: nicht aus Debians Quellen:$fremd; geprüft ist der Interpreter mit Paketen aus Debian 13"
+  [ -z "$fremd" ] || meldung "Warnung: nicht aus Debians Quellen für Debian 13:$fremd; geprüft ist der Interpreter mit Paketen aus Debian 13"
   return 0
 }
 
@@ -1311,10 +1472,12 @@ pakete_installieren() {
   # shellcheck disable=SC2086
   "${APT[@]}" -o "Khli::Lauf=$lauf" install -y --no-remove --no-install-recommends $fehlt 9>&-
   testabbruch nach_apt
-  if ! eigen=$(lauf_pakete "$lauf"); then
-    meldung "Warnung: apt-Protokoll nicht lesbar; der apt-Lauf $lauf bleibt offen, ein späterer Lauf oder uninstall belegt seine Pakete"
-    return 0
-  fi
+  local lrc=0
+  eigen=$(lauf_pakete "$lauf") || lrc=$?
+  case "$lrc" in
+    1) meldung "Warnung: apt-Protokoll nicht lesbar; der apt-Lauf $lauf bleibt offen, ein späterer Lauf oder uninstall belegt seine Pakete"; return 0 ;;
+    2) meldung "Warnung: kein Block dieses apt-Laufs im apt-Protokoll, und das Protokoll reicht nicht bis zu ihm zurück (abgeschaltet?); der Lauf $lauf bleibt offen, uninstall meldet ihn"; return 0 ;;
+  esac
   lauf_uebernehmen "$lauf" "$eigen" || fehler "Zustand nicht schreibbar (Pakete des apt-Laufs $lauf); der Lauf bleibt offen, uninstall belegt ihn später" 1
   fremd_geplant=$(printf '%s\n' "$geplant" | sed '/^$/d' | sort -u | comm -23 - <(awk '{print $1}' <<< "$eigen" | sed '/^$/d' | sort -u) | tr '\n' ' ')
   if [ -n "${fremd_geplant// /}" ]; then
@@ -1384,9 +1547,9 @@ reste_mit_prozessen() {
     [ -z "$p" ] || aus="$aus${aus:+; }$d (PID $p)"
   done
   while IFS= read -r zeile; do
-    # ab 0.4.19 (F-07): "?" heißt, die Suche über /proc ist nicht sicher; das zählt wie ein laufender Prozess
-    if [ "$zeile" = "?" ]; then
-      case "$aus" in *"PID ?"*) ;; *) aus="$aus${aus:+; }Suche über /proc nicht prüfbar (PID ?)" ;; esac
+    # ab 0.4.19 (F-07): "unbekannt" heißt, die Suche über /proc ist nicht sicher; das zählt wie ein laufender Prozess
+    if [ "$zeile" = unbekannt ]; then
+      case "$aus" in *"PID unbekannt"*) ;; *) aus="$aus${aus:+; }Suche über /proc nicht prüfbar (PID unbekannt)" ;; esac
       continue
     fi
     p=${zeile%% *}
@@ -1433,6 +1596,7 @@ alte_arbeitsordner_entfernen() {
     # der ganze Rest (fpm_pids wie in reste_mit_prozessen). uninstall prüft alle Reste schon vorher, update erst hier
     if [ "${#kand[@]}" = 1 ]; then
       p=$(fpm_pids "${kand[0]}")
+      pruefung_unsicher "$p" "nichts zurückgelegt und nichts entfernt"
       [ -z "$p" ] || fehler "$ZIEL fehlt, und aus dem Rest ${kand[0]} mit bisherigem Ordner laufen Prozesse (PID $p); nichts zurückgelegt und nichts entfernt. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut" 1
     fi
   fi
@@ -1602,8 +1766,10 @@ laufzeitpakete_installieren() {
 
 baum_bauen() {
   # $1 Ordner, in dem $PHP_VER/ entsteht; $2 Tabelle der ELF-Änderungen; $3 ab 0.4.18 Tabelle der symbolischen
-  # Verknüpfungen im Ordner mit ihrem Ziel, gegen die check prüft (D-020)
-  local neu=$1 tsv=$2 vtab=$3 e f vorher alt rp notiz
+  # Verknüpfungen im Ordner mit ihrem Ziel, gegen die check prüft (D-020); $4 ab 0.4.19 nach den Gegenproben Tabelle der
+  # Originaldateien: SHA-256 jeder regulären Datei unter bin/, sbin/ und lib/php/extensions/, wie sie aus den geprüften
+  # Archiven entsteht, nach dem Patchen (GP1-03)
+  local neu=$1 tsv=$2 vtab=$3 dtab=$4 e f vorher alt rp notiz
   mkdir -p "$neu"
   tar -xzf "$ORIGINAL_DATEI" -C "$neu"
   tar -xJf "$ERGAENZUNG_DATEI" -C "$neu/$PHP_VER"
@@ -1629,6 +1795,8 @@ baum_bauen() {
   vorher=$(sha256sum "$f" | cut -c1-64)
   patchelf --set-rpath '$ORIGIN' "$f"
   printf '%s\t%s\t%s\t%s\t%s\n' lib/icu/lib/libicuuc.so.69.1 "$vorher" "$(sha256sum "$f" | cut -c1-64)" - '$ORIGIN' >> "$tsv"
+  (cd "$neu/$PHP_VER" && find bin sbin lib/php/extensions -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum --) > "$dtab"
+  [ -s "$dtab" ] || fehler "Tabelle der Originaldateien leer" 1
 }
 
 keyhelp_install_sh() {
@@ -1789,6 +1957,8 @@ cron_entfernen() {
 werkzeug_entfernen() {
   cron_entfernen
   if [ -f "$WERKZEUG" ] && grep -q '^# khli-php56.sh - Version' "$WERKZEUG"; then rm -f "$WERKZEUG"; fi
+  # ab 0.4.19 nach den Gegenproben auch Kopien aus einem hart abgebrochenen ersetzen (GP2-10)
+  rm -f -- "$WERKZEUG.khli-neu" "$CRON.khli-neu"
   return 0
 }
 
@@ -1829,6 +1999,7 @@ install_befehl() {
   #    STATUS=fehlerhaft (GP1-N03)
   local reste_pids
   reste_pids=$(reste_mit_prozessen)
+  pruefung_unsicher "$reste_pids" "nichts installiert, nichts geändert"
   if [ -n "$reste_pids" ]; then
     fehler "aus Resten abgebrochener Läufe laufen Prozesse: $reste_pids; nichts installiert, nichts geändert. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut 'install' (Protokoll $PROTOKOLL)" 1
   fi
@@ -1859,11 +2030,12 @@ install_befehl() {
   arbeitsordner2_anlegen
   # 3. Laufzeitpakete, 4. Zusammenbau, 5. an den Zielort und KeyHelps install.sh
   laufzeitpakete_installieren
-  baum_bauen "$ARBEIT2/baum" "$ZUSTAND/elf-aenderungen.tsv" "$ZUSTAND/verknuepfungen.tsv"
+  baum_bauen "$ARBEIT2/baum" "$ZUSTAND/elf-aenderungen.tsv" "$ZUSTAND/verknuepfungen.tsv" "$ZUSTAND/dateien.sha256"
   autoupdate_aus "$ARBEIT2/baum/$PHP_VER"
   mv -T "$ARBEIT2/baum/$PHP_VER" "$ZIEL"
   zustand_setzen STATUS=entpackt "ORIGINAL_NAME=$ORIGINAL_NAME" "ORIGINAL_SHA256=$ORIGINAL_SHA256" \
-    "ERGAENZUNG=$(basename "$ERGAENZUNG_DATEI")" "ERGAENZUNG_SHA256=$ERGAENZUNG_SHA_IST" "MANIFEST_SHA256=$MANIFEST_SOLL"
+    "ERGAENZUNG=$(basename "$ERGAENZUNG_DATEI")" "ERGAENZUNG_SHA256=$ERGAENZUNG_SHA_IST" "MANIFEST_SHA256=$MANIFEST_SOLL" \
+    "DATEIEN_SHA256=$(sha256sum < "$ZUSTAND/dateien.sha256" | cut -c1-64)"
   keyhelp_install_sh
   werkzeug_einrichten
   zustand_setzen STATUS=installiert "INSTALLIERT=$(datum)"
@@ -1923,8 +2095,9 @@ update_befehl() {
     meldung "Warnung: installiert ist $inst_version, eingespielt wird die ältere Fassung $KHLI_VERSION (--aelter-erlauben)"
   fi
   if [ "$HINWEIS_OHNE_KEYHELP" = 1 ]; then meldung "Hinweis: der Zustand stammt aus einem Test ohne KeyHelp; KeyHelp ist jetzt da, update läuft mit KeyHelp"; fi
-  # ab 0.4.19 Kopien aus einem hart abgebrochenen ersetzen (R-03) entfernen
-  rm -f -- "$ZUSTAND"/*.khli-neu
+  # ab 0.4.19 Kopien aus einem hart abgebrochenen ersetzen (R-03) entfernen, nach den Gegenproben auch neben
+  # Prüfwerkzeug und Cron-Datei (GP2-10)
+  rm -f -- "$ZUSTAND"/*.khli-neu "$WERKZEUG.khli-neu" "$CRON.khli-neu"
   alte_arbeitsordner_entfernen zurueckholen
   h=$(herkunft)
   case "$h" in
@@ -1943,11 +2116,15 @@ update_befehl() {
     meldung "Hinweis: keine Tabelle der Verknüpfungen im Zustand (Zustand vor 0.4.18); update baut den Interpreter deshalb neu auf"
   elif [ "$h" = eigen ] && [ "$neu_aufbauen" = 0 ] && ! vtab_gueltig "$ZUSTAND/verknuepfungen.tsv"; then
     meldung "Hinweis: die Tabelle der Verknüpfungen im Zustand ist leer oder beschädigt; update baut den Interpreter deshalb neu auf"
+  elif [ "$h" = eigen ] && [ "$neu_aufbauen" = 0 ] && [ -z "$(zustand_wert DATEIEN_SHA256)" ]; then
+    # ab 0.4.19 nach den Gegenproben (GP1-03): ohne Tabelle der Originaldateien (Zustände vor 0.4.19) kein leichter Zweig
+    meldung "Hinweis: keine Tabelle der Originaldateien im Zustand (Zustand vor 0.4.19); update baut den Interpreter deshalb neu auf"
   fi
   if [ "$h" = eigen ] && [ "$neu_aufbauen" = 0 ] && [ "$status" = installiert ] \
      && [ "$(zustand_wert ORIGINAL_SHA256)" = "$ORIGINAL_SHA256" ] \
      && [ "$(zustand_wert ERGAENZUNG_SHA256)" = "$ERGAENZUNG_SHA_IST" ] \
      && [ "$(zustand_wert TAUSCH)" != offen ] && vtab_gueltig "$ZUSTAND/verknuepfungen.tsv" \
+     && [ -n "$(zustand_wert DATEIEN_SHA256)" ] \
      && manifest_wie_geliefert && check_befehl --still; then
     # auch hier wird jede Änderung vorher gesichert (0.4.15, I-52)
     if autoupdate_noetig "$ZIEL"; then sicherung_anlegen update; fi
@@ -1969,6 +2146,7 @@ update_befehl() {
   # danach startet, hält das Anhalten wie bisher auf (dienst_anhalten zählt die Arbeitsordner mit)
   local reste_pids
   reste_pids=$(reste_mit_prozessen)
+  pruefung_unsicher "$reste_pids" "nichts angehalten, nichts getauscht"
   if [ -n "$reste_pids" ]; then
     fehler "aus Resten abgebrochener Läufe laufen Prozesse: $reste_pids; nichts angehalten, nichts getauscht. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut (Protokoll $PROTOKOLL)" 1
   fi
@@ -1977,7 +2155,7 @@ update_befehl() {
   if [ -f "$ZUSTAND/elf-aenderungen.tsv" ]; then cp "$ZUSTAND/elf-aenderungen.tsv" "$ARBEIT2/elf-alt.tsv"; fi
   zustandsdateien_merken
   laufzeitpakete_installieren
-  baum_bauen "$ARBEIT2/baum" "$ARBEIT2/elf-aenderungen.tsv" "$ARBEIT2/verknuepfungen.tsv"
+  baum_bauen "$ARBEIT2/baum" "$ARBEIT2/elf-aenderungen.tsv" "$ARBEIT2/verknuepfungen.tsv" "$ARBEIT2/dateien.sha256"
   local neu=$ARBEIT2/baum/$PHP_VER pids tausch_vorher starten=0
   if fpm_laeuft; then LIEF=1; fi
   # nach einem Abbruch vor dem Tausch kommt der bisherige Dienst wieder, wenn er lief oder Pools da sind, wie in der
@@ -2027,8 +2205,10 @@ update_befehl() {
   # ab 0.4.19 über eine Kopie daneben und mv -fT (ersetzen, R-03)
   ersetzen "$ARBEIT2/elf-aenderungen.tsv" "$ZUSTAND/elf-aenderungen.tsv" || fehler "ELF-Tabelle nicht in den Zustand geschrieben" 1
   ersetzen "$ARBEIT2/verknuepfungen.tsv" "$ZUSTAND/verknuepfungen.tsv" || fehler "Tabelle der Verknüpfungen nicht in den Zustand geschrieben" 1
+  ersetzen "$ARBEIT2/dateien.sha256" "$ZUSTAND/dateien.sha256" || fehler "Tabelle der Originaldateien nicht in den Zustand geschrieben" 1
   zustand_setzen STATUS=installiert "ORIGINAL_NAME=$ORIGINAL_NAME" "ORIGINAL_SHA256=$ORIGINAL_SHA256" \
-    "ERGAENZUNG=$(basename "$ERGAENZUNG_DATEI")" "ERGAENZUNG_SHA256=$ERGAENZUNG_SHA_IST" "MANIFEST_SHA256=$MANIFEST_SOLL"
+    "ERGAENZUNG=$(basename "$ERGAENZUNG_DATEI")" "ERGAENZUNG_SHA256=$ERGAENZUNG_SHA_IST" "MANIFEST_SHA256=$MANIFEST_SOLL" \
+    "DATEIEN_SHA256=$(sha256sum < "$ARBEIT2/dateien.sha256" | cut -c1-64)"
   local dienst_ok=1
   if pools_da; then dienst_neu_starten || dienst_ok=0; fi
   keyhelp_install_sh
@@ -2099,7 +2279,10 @@ module_merken() {
     meldung "check: noch keine Modulliste zu diesem Originalpaket; sie entsteht beim nächsten Aufbau aus dem Originalarchiv (update --neu-aufbauen)"
     return 0
   fi
-  if sed '/^#/d' "$ZUSTAND/module.txt" 2> /dev/null | LC_ALL=C sort -u | LC_ALL=C comm -23 - <(printf '%s\n' "$liste") > "$ZUSTAND/module-ohne.txt.neu" 2> /dev/null \
+  # nach den Gegenproben ohne Prozessersetzung (zeilen_ohne, GP1-09)
+  local alt
+  if alt=$(sed '/^#/d' "$ZUSTAND/module.txt" 2> /dev/null | LC_ALL=C sort -u) \
+     && zeilen_ohne "$alt" "$liste" > "$ZUSTAND/module-ohne.txt.neu" 2> /dev/null \
      && mv -fT "$ZUSTAND/module-ohne.txt.neu" "$ZUSTAND/module-ohne.txt"; then
     meldung "check: Modulliste übernommen; als gewollt abgeschaltet gelten: $(if [ -s "$ZUSTAND/module-ohne.txt" ]; then tr '\n' ' ' < "$ZUSTAND/module-ohne.txt"; else echo keine; fi)"
   else
@@ -2120,6 +2303,43 @@ fpm_ohne_pools() {
   local r3='^\[[^]]+\] ERROR: FPM initialization failed$'
   mapfile -t z <<< "$1"
   [ "${#z[@]}" -eq 4 ] && [[ "${z[0]}" =~ $r0 ]] && [[ "${z[1]}" =~ $r1 ]] && [[ "${z[2]}" =~ $r2 ]] && [[ "${z[3]}" =~ $r3 ]]
+}
+
+zeilen_ohne() {
+  # Zeilen aus $1, die in $2 nicht vorkommen, in der Reihenfolge von $1, ohne leere Zeilen; ohne Prozessersetzung, die
+  # /dev/fd und damit /proc braucht (0.4.19 nach den Gegenproben, GP1-09: check endete ohne /proc unter set -e vorzeitig)
+  awk -v b="$2" 'BEGIN { n = split(b, x, "\n"); for (i = 1; i <= n; i++) s[x[i]] = 1 } $0 != "" && !($0 in s)' <<< "$1"
+}
+
+dateien_pruefen() {
+  # $1 Tabelle der Originaldateien (dateien.sha256), $2 ihr SHA-256 aus dem Zustand (DATEIEN_SHA256); je Befund eine Zeile
+  # "B:<Text>", je Hinweis "H:<Text>" (0.4.19 nach den Gegenproben, GP1-03). Die Tabelle muss eine reguläre Datei mit dem
+  # SHA-256 aus dem Zustand sein, jede Zeile "<SHA-256>  <Pfad>" unter bin/, sbin/ oder lib/php/extensions/, jeder Pfad
+  # einmal; jede genannte Datei muss eine reguläre Datei mit diesem SHA-256 sein. Dateien, die dort dazugekommen sind,
+  # sind nur ein Hinweis (etwa ein Loader). Bis dahin prüfte check die Programme nur auf ihre Art und die übrigen
+  # Erweiterungen gar nicht, startete sie aber als root (ldd, php -m, php-fpm -t)
+  local t=$1 soll=$2 z h n f liste ist zus
+  local re='^([0-9a-f]{64})  ((bin|sbin|lib/php/extensions)/[A-Za-z0-9._+@/-]+)$'
+  if [ -L "$t" ] || [ ! -f "$t" ]; then echo "B:Tabelle der Originaldateien ($t) fehlt oder ist keine reguläre Datei; 'update --neu-aufbauen' legt sie neu an"; return 0; fi
+  if [ "$(sha256sum < "$t" 2>/dev/null | cut -c1-64 || true)" != "$soll" ]; then echo "B:Tabelle der Originaldateien ($t) passt nicht zum SHA-256 im Zustand"; return 0; fi
+  while IFS= read -r z || [ -n "$z" ]; do
+    if ! [[ "$z" =~ $re ]]; then echo "B:Tabelle der Originaldateien: Zeile in falscher Form: $(printf '%s' "$z" | cut -c1-80)"; continue; fi
+    h=${BASH_REMATCH[1]}
+    n=${BASH_REMATCH[2]}
+    case "/$n/" in */../*|*/./*|*//*) echo "B:Tabelle der Originaldateien: Pfad $n nicht zulässig"; continue ;; esac
+    f=$ZIEL/$n
+    if [ -L "$f" ] || [ ! -f "$f" ]; then
+      echo "B:$n fehlt oder ist keine reguläre Datei (Tabelle der Originaldateien)"
+    elif [ "$(sha256sum < "$f" 2>/dev/null | cut -c1-64 || true)" != "$h" ]; then
+      echo "B:$n weicht vom Aufbau ab (Tabelle der Originaldateien)"
+    fi
+  done < "$t"
+  liste=$(cut -c67- "$t")
+  [ -z "$(LC_ALL=C sort <<< "$liste" | uniq -d)" ] || echo "B:Tabelle der Originaldateien nennt Pfade doppelt"
+  ist=$(cd "$ZIEL" 2>/dev/null && find bin sbin lib/php/extensions -type f -printf '%p\n' 2>/dev/null || true)
+  zus=$(zeilen_ohne "$ist" "$liste" | head -n 20 | tr '\n' ' ')
+  [ -z "$zus" ] || echo "H:Dateien unter bin/, sbin/ oder lib/php/extensions/, die beim Aufbau nicht da waren (nicht geprüft): ${zus% }"
+  return 0
 }
 
 elf_tabelle_pruefen() {
@@ -2275,7 +2495,7 @@ check_befehl() {
     if ! vtab_gueltig "$vt"; then
       meldung "check: Tabelle der Verknüpfungen leer oder beschädigt ($vt); 'update --neu-aufbauen' legt sie neu an"; befunde=$((befunde + 1)); integ=$((integ + 1))
     else
-      local vname vziel vist vneu
+      local vname vziel vist vneu vveraenderlich
       while IFS=$'\t' read -r vname vziel; do
         [ -n "$vname" ] || continue
         if [ ! -L "$ZIEL/$vname" ] || [ "$(readlink "$ZIEL/$vname" || true)" != "$vziel" ]; then
@@ -2285,15 +2505,38 @@ check_befehl() {
       if ! vist=$(cd "$ZIEL" && find . -type l -printf '%P\n' | LC_ALL=C sort); then
         meldung "check: Verknüpfungen im Ordner nicht vollständig lesbar"; befunde=$((befunde + 1)); integ=$((integ + 1))
       fi
-      vneu=$(LC_ALL=C comm -13 <(cut -f1 "$vt" | LC_ALL=C sort) <(printf '%s\n' "$vist") | sed '/^$/d' | head -n 20 | tr '\n' ' ')
+      # nach den Gegenproben ohne Prozessersetzung (GP1-09); Verknüpfungen unter etc/php-fpm.d/ und var/, die update aus dem
+      # bisherigen Ordner übernimmt und die KeyHelp und der Verwalter pflegen, sind nur ein Hinweis (GP2-05): sonst nahm
+      # jedes update auf einem Server mit einem verlinkten Pool den Tausch zurück
+      vneu=$(zeilen_ohne "$vist" "$(cut -f1 "$vt")")
+      vveraenderlich=$(grep -E '^(etc/php-fpm\.d|var)/' <<< "$vneu" | head -n 20 | tr '\n' ' ' || true)
+      vneu=$(grep -vE '^(etc/php-fpm\.d|var)/|^$' <<< "$vneu" | head -n 20 | tr '\n' ' ' || true)
       if [ -n "$vneu" ]; then
         meldung "check: Verknüpfungen im Ordner, die beim Aufbau nicht da waren: ${vneu% }"; befunde=$((befunde + 1)); integ=$((integ + 1))
+      fi
+      if [ -n "$vveraenderlich" ]; then
+        meldung "check: Hinweis: Verknüpfungen unter etc/php-fpm.d/ oder var/ (übernommen, nicht geprüft): ${vveraenderlich% }"
       fi
     fi
   elif [ -n "$(zustand_wert MANIFEST_SHA256)" ]; then
     meldung "check: Tabelle der Verknüpfungen fehlt ($vt), obwohl der Ordner ab 0.4.18 aufgebaut ist; 'update --neu-aufbauen' legt sie neu an"; befunde=$((befunde + 1)); integ=$((integ + 1))
   elif [ -f "$ZUSTAND/zustand.env" ]; then
     meldung "check: Hinweis: keine Tabelle der Verknüpfungen im Zustand (Zustand vor 0.4.18); 'update' baut deshalb neu auf und legt sie an"
+  fi
+  # ab 0.4.19 nach den Gegenproben (GP1-03): Originaldateien unter bin/, sbin/ und lib/php/extensions/ gegen die Tabelle vom
+  # Aufbau; ohne DATEIEN_SHA256 (Zustand vor 0.4.19) ein Hinweis, und update baut neu auf
+  local dsoll daus
+  dsoll=$(zustand_wert DATEIEN_SHA256)
+  if [ -n "$dsoll" ]; then
+    daus=$(dateien_pruefen "$ZUSTAND/dateien.sha256" "$dsoll")
+    while IFS= read -r z; do
+      case "$z" in
+        B:*) meldung "check: ${z#B:}"; befunde=$((befunde + 1)); integ=$((integ + 1)) ;;
+        H:*) meldung "check: Hinweis: ${z#H:}" ;;
+      esac
+    done <<< "$daus"
+  elif [ -f "$ZUSTAND/zustand.env" ]; then
+    meldung "check: Hinweis: keine Tabelle der Originaldateien im Zustand (Zustand vor 0.4.19); Programme und Erweiterungen sind nur auf ihre Art geprüft; 'update' baut deshalb neu auf und legt sie an"
   fi
   # ab 0.4.19 (F-01, F-03): die vier Programme, die check und KeyHelps Startskript starten, sind reguläre Dateien
   local prog
@@ -2303,7 +2546,7 @@ check_befehl() {
     fi
   done
   local f fehlt lout lrc
-  local warn="" warn_out="" mrc=0 liste="" module="" kern="" fehlen="" m mfehler soll ohne mlesbar=1
+  local warn="" warn_out="" mrc=0 liste="" module="" kern="" fehlen="" m mfehler soll ohne mlesbar=1 modvergleich=0
   local fpm frc=0
   if [ "$integ" -gt 0 ]; then
     meldung "check: Laufzeitprüfung (ldd, php -m, php-fpm -t) übersprungen, weil die Dateiprüfung $integ Befund(e) hat; 'update --neu-aufbauen' baut aus den geprüften Archiven neu auf"
@@ -2347,31 +2590,14 @@ check_befehl() {
         meldung "check: php -m nach der Frist von $CHECK_FRIST_AKTIV Sekunden abgebrochen (Exit $mrc)"; befunde=$((befunde + 1))
       elif [ "$mrc" -ne 0 ]; then
         meldung "check: php -m endet mit Exit $mrc$([ -n "$warn" ] && printf ': %s' "$(head -c 300 <<< "$warn" | tr '\n' ' ')")"; befunde=$((befunde + 1))
-      elif grep -qiE 'warning|error|failed' <<< "$warn" || [ -n "$warn_out" ]; then
-        meldung "check: php -m meldet: $( { grep -iE 'warning|error|failed' <<< "$warn" || true; printf '%s\n' "$warn_out"; } | sed '/^$/d' | head -n 3 | tr '\n' ' ')"; befunde=$((befunde + 1))
+      elif [ -n "$(sed '/^[[:space:]]*$/d' <<< "$warn")" ] || [ -n "$warn_out" ]; then
+        # nach den Gegenproben (GP1-12) ist jede nicht leere Zeile auf stderr eine Warnung, nicht nur warning, error, failed
+        meldung "check: php -m meldet: $( { sed '/^[[:space:]]*$/d' <<< "$warn"; printf '%s\n' "$warn_out"; } | sed '/^$/d' | head -n 3 | tr '\n' ' ')"; befunde=$((befunde + 1))
       else
         for m in Core date pcre Reflection SPL standard; do grep -qxF "$m" <<< "$module" || kern="$kern $m"; done
         if [ -n "$kern" ]; then meldung "check: php -m nennt die Grundmodule nicht:$kern"; befunde=$((befunde + 1)); else CHECK_MODULE=$module; fi
-        # ab 0.4.19 erst hier, mit der geprüften Liste (F-09)
-        if [ "$modus" = merken ] && [ -n "$CHECK_MODULE" ]; then module_merken annehmen; fi
-        if [ -f "$ZUSTAND/module.txt" ] && [ "$(sed -n '1s/^# original //p' "$ZUSTAND/module.txt")" = "$(zustand_wert ORIGINAL_SHA256)" ]; then
-          if ! soll=$(sed '/^#/d' "$ZUSTAND/module.txt" | LC_ALL=C sort -u); then
-            meldung "check: Modulliste $ZUSTAND/module.txt nicht lesbar"; befunde=$((befunde + 1)); mlesbar=0
-          fi
-          ohne=""
-          if [ -e "$ZUSTAND/module-ohne.txt" ] || [ -L "$ZUSTAND/module-ohne.txt" ]; then
-            if ! ohne=$(LC_ALL=C sort -u "$ZUSTAND/module-ohne.txt" 2>/dev/null); then
-              meldung "check: Liste der abgeschalteten Module $ZUSTAND/module-ohne.txt nicht lesbar"; befunde=$((befunde + 1)); mlesbar=0; ohne=""
-            fi
-          fi
-          if [ "$mlesbar" = 1 ]; then
-            fehlen=$(LC_ALL=C comm -23 <(printf '%s\n' "$soll") <(printf '%s\n%s\n' "$ohne" "$module" | LC_ALL=C sort -u) | sed '/^$/d' | tr '\n' ' ')
-            if [ -n "$fehlen" ]; then meldung "check: gegenüber dem letzten Aufbau fehlen Module: ${fehlen% }; ist das gewollt, hält 'khli-php56 check --module-merken' sie als abgeschaltet fest"; befunde=$((befunde + 1)); fi
-          fi
-        elif [ "$MODULLISTE_FOLGT" != 1 ]; then
-          meldung "check: Hinweis: keine Modulliste zu diesem Originalpaket; der Vergleich der Module entfällt bis zum nächsten Aufbau aus dem Originalarchiv (update --neu-aufbauen)"
-        fi
-        if [ -z "$kern" ] && [ -z "$fehlen" ] && [ "$mlesbar" = 1 ]; then meldung "check: php -m ohne Startfehler, $(grep -c . <<< "$module" || true) Module"; fi
+        # der Vergleich mit der Modulliste folgt am Ende, nach einer Übernahme mit --module-merken (GP1-12)
+        modvergleich=1
       fi
     fi
     # FPM: ab 0.4.18 zählt der Exit-Code (D-021). In Ordnung nur mit Exit 0, "test is successful" und ohne
@@ -2388,10 +2614,6 @@ check_befehl() {
     else
       meldung "check: FPM-Konfiguration (Exit $frc): $(head -c 600 <<< "$fpm" | tr '\n' ' ')"; befunde=$((befunde + 1))
     fi
-  fi
-  # ab 0.4.19 (F-09): --module-merken übernimmt nur nach einem php -m ohne Warnung in diesem check
-  if [ "$modus" = merken ] && [ -z "$CHECK_MODULE" ]; then
-    meldung "check: Modulliste nicht übernommen, weil php -m in diesem check nicht ohne Warnung und mit allen Grundmodulen endete oder nicht lief (siehe oben)"; befunde=$((befunde + 1))
   fi
   # KeyHelps automatisches Update (ab 0.4.14): nur ein Hinweis, kein Befund; es gilt wie bei PHPs INI-Leser
   # die letzte Zeile mit dem Schlüssel, aus sind false, off, no, none, null, 0 und ein leerer Wert, ab
@@ -2425,8 +2647,43 @@ check_befehl() {
   # uninstall nach der Entscheidung zu den Abweichungen 8 und 9 schon vor jeder Änderung
   local reste_pids
   reste_pids=$(reste_mit_prozessen)
-  if [ -n "$reste_pids" ]; then
+  if [[ "$reste_pids" == *unbekannt* ]]; then
+    # nach den Gegenproben (GP2-06) eine eigene Meldung
+    meldung "check: Suche über /proc nicht prüfbar (siehe die Warnung oben); ob Prozesse aus Resten abgebrochener Läufe laufen, ist offen; install, update und uninstall ändern dann nichts (Exit 4)"; befunde=$((befunde + 1))
+  elif [ -n "$reste_pids" ]; then
     meldung "check: aus Resten abgebrochener Läufe laufen Prozesse: $reste_pids; install, update und uninstall brechen ab, ohne den Dienst anzuhalten; die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden"; befunde=$((befunde + 1))
+  fi
+  # ab 0.4.19 (F-09): --module-merken übernimmt nur nach einem php -m ohne Warnung in diesem check; nach den Gegenproben
+  # (GP1-12) erst hier und nur, wenn check sonst keinen Befund hat; danach der Vergleich mit der Modulliste
+  if [ "$modus" = merken ]; then
+    if [ -z "$CHECK_MODULE" ]; then
+      meldung "check: Modulliste nicht übernommen, weil php -m in diesem check nicht ohne Warnung und mit allen Grundmodulen endete oder nicht lief (siehe oben)"; befunde=$((befunde + 1))
+    elif [ "$befunde" -gt 0 ]; then
+      meldung "check: Modulliste nicht übernommen, weil check andere Befunde hat (siehe oben)"; befunde=$((befunde + 1))
+    else
+      module_merken annehmen
+    fi
+  fi
+  if [ "$modvergleich" = 1 ]; then
+    if [ -f "$ZUSTAND/module.txt" ] && [ "$(sed -n '1s/^# original //p' "$ZUSTAND/module.txt")" = "$(zustand_wert ORIGINAL_SHA256)" ]; then
+      if ! soll=$(sed '/^#/d' "$ZUSTAND/module.txt" | LC_ALL=C sort -u); then
+        meldung "check: Modulliste $ZUSTAND/module.txt nicht lesbar"; befunde=$((befunde + 1)); mlesbar=0
+      fi
+      ohne=""
+      if [ -e "$ZUSTAND/module-ohne.txt" ] || [ -L "$ZUSTAND/module-ohne.txt" ]; then
+        if ! ohne=$(LC_ALL=C sort -u "$ZUSTAND/module-ohne.txt" 2>/dev/null); then
+          meldung "check: Liste der abgeschalteten Module $ZUSTAND/module-ohne.txt nicht lesbar"; befunde=$((befunde + 1)); mlesbar=0; ohne=""
+        fi
+      fi
+      if [ "$mlesbar" = 1 ]; then
+        # nach den Gegenproben ohne Prozessersetzung (GP1-09)
+        fehlen=$(zeilen_ohne "$soll" "$ohne"$'\n'"$module" | tr '\n' ' ')
+        if [ -n "$fehlen" ]; then meldung "check: gegenüber dem letzten Aufbau fehlen Module: ${fehlen% }; ist das gewollt, hält 'khli-php56 check --module-merken' sie als abgeschaltet fest"; befunde=$((befunde + 1)); fi
+      fi
+    elif [ "$MODULLISTE_FOLGT" != 1 ]; then
+      meldung "check: Hinweis: keine Modulliste zu diesem Originalpaket; der Vergleich der Module entfällt bis zum nächsten Aufbau aus dem Originalarchiv (update --neu-aufbauen)"
+    fi
+    if [ -z "$kern" ] && [ -z "$fehlen" ] && [ "$mlesbar" = 1 ]; then meldung "check: php -m ohne Startfehler, $(grep -c . <<< "$module" || true) Module"; fi
   fi
   if [ "$befunde" -eq 0 ]; then meldung "check: in Ordnung"; return 0; fi
   meldung "check: $befunde Befunde"
@@ -2509,11 +2766,13 @@ nutzung_pruefen() {
   local d t s c v w hinweis="Erst selbst prüfen, dann mit --trotz-domains"
   if keyhelp_da || [ "$(zustand_wert OHNE_KEYHELP)" != 1 ]; then
     command -v mysql > /dev/null || fehler "mysql fehlt; ob KeyHelp PHP $PHP_VER nutzt, lässt sich nicht prüfen. $hinweis" 5
-    # ab 0.4.19 (R-04): die Werte in keyhelp.domains.php_version müssen <Zahl>.<Zahl> oder NULL sein (auf LAB gelesen am
-    # 01.12.2026: nur 5.6). Ein anderes Format, etwa nach einer Änderung bei KeyHelp, ließe die Zählung unten still 0
-    # ergeben; es heißt deshalb "nicht prüfbar". Das Präfix v: unterscheidet einen leeren Wert von keiner Zeile
+    # ab 0.4.19 (R-04): die Werte in keyhelp.domains.php_version müssen <Zahl>.<Zahl>, NULL oder leer sein (auf LAB gelesen
+    # am 01.12.2026: 5.6; leer speichert KeyHelp für den Standard-Interpreter, auf PROD bei allen Domains, siehe
+    # docs/10-keyhelp-interpreter-mechanik.md; nach den Gegenproben zugelassen, GP2-01). Ein anderes Format, etwa nach einer
+    # Änderung bei KeyHelp, ließe die Zählung unten still 0 ergeben; es heißt deshalb "nicht prüfbar". Das Präfix v:
+    # unterscheidet einen leeren Wert von keiner Zeile
     v=$(sql "SELECT DISTINCT CONCAT('v:', COALESCE(php_version, 'NULL')) FROM keyhelp.domains") || fehler "Abfrage der PHP-Fassungen der Domains gescheitert: $v. $hinweis" 5
-    w=$(grep -vE '^v:([0-9]+\.[0-9]+|NULL)$' <<< "$v" | sed '/^$/d' | head -n 3 | tr '\n' ' ' || true)
+    w=$(grep -vE '^v:([0-9]+\.[0-9]+|NULL)?$' <<< "$v" | sed '/^$/d' | head -n 3 | tr '\n' ' ' || true)
     [ -z "$w" ] || fehler "unerwartete Werte in keyhelp.domains.php_version ($(cut -c1-200 <<< "$w")); ob PHP $PHP_VER genutzt wird, lässt sich nicht prüfen. $hinweis" 5
     d=$(sql "SELECT COUNT(*) FROM keyhelp.domains WHERE php_version = '$PHP_VER'") || fehler "Abfrage der Domains gescheitert: $d. $hinweis" 5
     t=$(sql "SELECT COUNT(*) FROM keyhelp.scheduled_tasks WHERE php_interpreter LIKE '%$PHP_VER%' OR php_interpreter LIKE '%php$PHP_KURZ%' OR command LIKE '%keyhelp-php$PHP_KURZ%' OR command LIKE '%/php/$PHP_VER/%'") || fehler "Abfrage der geplanten Aufgaben gescheitert: $t. $hinweis" 5
@@ -2530,6 +2789,7 @@ nutzung_pruefen() {
   # ab 0.4.19 (R-04): laufende Prozesse aus $ZIEL/bin/ (Kommandozeile, php-cgi, phpdbg) belegen eine Nutzung; "?" heißt,
   # /proc ist nicht sicher prüfbar (F-07). Bis 0.4.18 zählten nur Prozesse aus sbin/
   c=$(fpm_pids cli)
+  pruefung_unsicher "$c" "ob PHP $PHP_VER aus $ZIEL/bin/ läuft, lässt sich nicht prüfen; nichts entfernt"
   [ -z "$c" ] || fehler "PHP $PHP_VER läuft (Prozesse aus $ZIEL/bin/, PID $c), etwa ein Skript auf der Kommandozeile oder aus cron. $hinweis" 5
   nutzung_dateien Crontabs "$hinweis" -r /var/spool/cron/crontabs /etc/crontab /etc/cron.d
   c=$(grep -vxF "$CRON" <<< "$NUTZUNG_TREFFER" | grep -c . || true)
@@ -2648,7 +2908,11 @@ pakete_entfernen() {
   # ab 0.4.19 (F-04): offene apt-Läufe aus dem apt-Protokoll belegen; ist es nicht lesbar, bleibt der Rückbau
   # unvollständig, und ein erneuter uninstall versucht es wieder
   if ! offene_laeufe_aufloesen; then
-    unklar="$unklar; offene apt-Läufe nicht belegt (apt-Protokoll oder Zustand nicht lesbar): $(tr '\n' ' ' < "$ZUSTAND/apt-offen.txt" 2>/dev/null)"
+    unklar="$unklar; abgebrochene apt-Läufe nicht belegt (apt-Protokoll nicht lesbar, nicht so weit zurück oder Zustand nicht schreibbar): $(tr '\n' ' ' < "$ZUSTAND/apt-offen.txt" 2>/dev/null); was sie installiert haben, bleibt stehen ('uninstall --pakete-behalten' schließt ohne sie ab)"
+  fi
+  # nach den Gegenproben (GP1-07, GP2-03): Pakete aus Plänen von 0.4.17 und 0.4.18 ohne Beleg bleiben und werden genannt
+  if [ -s "$ZUSTAND/pakete-unbelegt.txt" ]; then
+    unklar="$unklar; ohne Beleg im apt-Protokoll aus einem abgebrochenen Lauf einer früheren Fassung, deshalb stehen gelassen: $(tr '\n' ' ' < "$ZUSTAND/pakete-unbelegt.txt")('uninstall --pakete-behalten' schließt ohne sie ab)"
   fi
   # ab 0.4.19 (F-05): ohne lesbare Paketdatenbank sagt paket_da für jedes Paket "nein", und bis 0.4.18 hieß das "keine
   # Pakete zu entfernen"
@@ -2943,8 +3207,9 @@ uninstall_befehl() {
   # ab 0.4.19 ohne prüfbares /proc keine Änderung (F-07); vor dem Protokoll, dessen Prozessersetzung /proc braucht
   proc_vorab
   protokoll_start uninstall
-  # ab 0.4.19 Kopien aus einem hart abgebrochenen ersetzen (R-03) entfernen
-  rm -f -- "$ZUSTAND"/*.khli-neu
+  # ab 0.4.19 Kopien aus einem hart abgebrochenen ersetzen (R-03) entfernen, nach den Gegenproben auch neben
+  # Prüfwerkzeug und Cron-Datei (GP2-10)
+  rm -f -- "$ZUSTAND"/*.khli-neu "$WERKZEUG.khli-neu" "$CRON.khli-neu"
   if [ "$(zustand_wert RUECKBAU)" = pakete_offen ]; then
     meldung "Hinweis: ein früherer uninstall ist bis auf Pakete abgeschlossen (RUECKBAU=pakete_offen); er wird fortgesetzt, alle Prüfungen laufen neu"
   fi
@@ -2953,6 +3218,7 @@ uninstall_befehl() {
   # vor der Sicherung und vor dem Anhalten; zurück bleibt nur das Protokoll. Bis dahin prüfte uninstall erst vor dem
   # Anhalten, nach Zurücklegen und Sicherung (GP1-N03, GP2-N01)
   pids=$(reste_mit_prozessen)
+  pruefung_unsicher "$pids" "nichts angehalten, nichts entfernt, nichts geändert"
   if [ -n "$pids" ]; then
     fehler "aus Resten abgebrochener Läufe laufen Prozesse: $pids; nichts angehalten, nichts entfernt, nichts geändert. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut 'uninstall' (Protokoll $PROTOKOLL)" 1
   fi
@@ -2965,7 +3231,11 @@ uninstall_befehl() {
     meldung "Warnung: --trotz-domains, die Nutzung von PHP $PHP_VER wird nicht geprüft"
     # ab 0.4.19 (R-04) werden laufende Prozesse aus bin/ wenigstens genannt
     pids=$(fpm_pids cli)
-    [ -z "$pids" ] || meldung "Warnung: aus $ZIEL/bin/ laufen Prozesse (PID $pids); sie laufen nach dem Rückbau mit gelöschten Dateien weiter"
+    case " $pids " in
+      *unbekannt*) meldung "Warnung: ob Prozesse aus $ZIEL/bin/ laufen, lässt sich nicht prüfen (Suche über /proc nicht prüfbar)" ;;
+      "  ") ;;
+      *) meldung "Warnung: aus $ZIEL/bin/ laufen Prozesse (PID $pids); sie laufen nach dem Rückbau mit gelöschten Dateien weiter" ;;
+    esac
   else
     nutzung_pruefen
   fi
@@ -3005,6 +3275,7 @@ uninstall_befehl() {
   # bevor es den Dienst anhält (GP1-N03, GP2-N01); seit der Prüfung zu Beginn nur noch für einen Prozess, der erst
   # danach gestartet ist (die Sicherung bleibt dann)
   pids=$(reste_mit_prozessen)
+  pruefung_unsicher "$pids" "nichts angehalten, nichts entfernt (die Sicherung bleibt)"
   if [ -n "$pids" ]; then
     fehler "aus Resten abgebrochener Läufe laufen Prozesse: $pids; nichts angehalten, nichts entfernt. Die Prozesse prüfen (ps -o pid,user,comm -p <PID>) und beenden, dann erneut 'uninstall'" 1
   fi
@@ -3013,6 +3284,8 @@ uninstall_befehl() {
   # ab 0.4.19 (F-06): zwischen dem Anhalten und dem Vermerk RUECKBAU=begonnen startet die EXIT-Falle den Dienst bei
   # jedem Abbruch wieder (Signal, Fehler), und ein Schreibfehler beim Vermerk ebenso; bis 0.4.18 blieb er dann aus
   STOPP_LIEF=$lief
+  RUECKBAU_VORHER=$(zustand_wert RUECKBAU)
+  RUECKBAU_ZIEL_VORHER=$(zustand_wert RUECKBAU_ZIEL)
   STOPP_PHASE=1
   if ! dienst_anhalten; then
     STOPP_PHASE=""
@@ -3030,6 +3303,10 @@ uninstall_befehl() {
     dienst_nach_abbruch "$lief"
     fehler "Zustand nicht schreibbar; nichts entfernt, $DIENST_STAND" 1
   fi
+  # ab 0.4.19 nach den Gegenproben (GP2-08): ein Signal während zustand_setzen wird erst danach wirksam, noch in der Phase;
+  # die EXIT-Falle setzt den eben geschriebenen Vermerk dann zurück, weil noch nichts entfernt ist
+  RUECKBAU_NEU=1
+  testabbruch rueckbau_nach_vermerk
   STOPP_PHASE=""
   testabbruch rueckbau
   test_schritt KHLI_TEST_VOR_UNINSTALL_SH
