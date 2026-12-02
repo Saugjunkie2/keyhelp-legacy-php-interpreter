@@ -142,7 +142,9 @@
 #        Skripte), ist nur ein Hinweis; die vier Programme, Erweiterungen und ELF-Dateien bleiben Befunde (GP2-N02). Nach
 #        der Nachsicht 2 (E-0106): ist die Paketdatenbank nicht lesbar, ändert altlauf_belegen nichts und der Rückbau
 #        entfernt kein Paket, auch pakete-unbelegt.txt bleibt (GP1-N05, GP2-N04); ohne Fassung gelten die Suiten testing,
-#        unstable, experimental und oldstable* als fremd (GP1-N04, GP2-N03)
+#        unstable, experimental und oldstable* als fremd (GP1-N04, GP2-N03). Nach der Nachsicht 3 (E-0107): ohne lesbare
+#        Paketdatenbank bleiben auch offene apt-Läufe offen, apt-offen.txt unverändert (GP1-N07, GP2-N06); ohne Fassung
+#        warnen nur testing, unstable, experimental und sid, oldstable* entfällt (GP1-N08, GP2-N07)
 # 0.4.18: Befunde der Drittprüfung vom 27.11.2026 (D-001 bis D-035) und der zwei Gegenproben danach (GP1, GP2):
 #        Prozesse des Dienstes über /proc, auch ohne PID-Datei, mit Arbeitsprozessen und gelöschtem Programm;
 #        uninstall hält den Dienst vor KeyHelps uninstall.sh an, entfernt nichts, solange einer läuft, und
@@ -1403,6 +1405,12 @@ offene_laeufe_aufloesen() {
     rc=1
   fi
   [ -s "$ZUSTAND/apt-offen.txt" ] || return "$rc"
+  # nach der Nachsicht 3 (GP1-N07, GP2-N06): ohne lesbare Paketdatenbank hielte lauf_uebernehmen jedes Paket des Blocks für
+  # nicht installiert und striche den Lauf; dann bleiben alle Läufe offen und apt-offen.txt unverändert
+  if ! dpkg_lesbar; then
+    meldung "Warnung: die Paketdatenbank lässt sich nicht lesen; abgebrochene apt-Läufe bleiben offen: $(tr '\n' ' ' 2>/dev/null < "$ZUSTAND/apt-offen.txt" || true)"
+    return 1
+  fi
   laeufe=$(cat "$ZUSTAND/apt-offen.txt") || return 1
   while IFS= read -r lauf; do
     [ -n "$lauf" ] || continue
@@ -1450,9 +1458,10 @@ herkunft_auswerten() {
     # nach den Gegenproben (GP1-08) und den Nachsichten 1 und 2 (GP1-N02, GP1-N04, GP2-N03): Kennung Debian oder
     # Debian-Security; apt druckt Kennung:Fassung/Suite und ohne Feld Version in der Release-Datei nur Kennung:Suite
     # (trixie-updates: Debian:stable-updates). Mit Fassung muss sie mit 13 beginnen (13, 13.2, 13-updates), eine Quelle von
-    # Debian 12 mit Fassung gilt also als fremd. Ohne Fassung gelten die Suiten testing, unstable, experimental und
-    # oldstable* als fremd, jede andere (stable, stable-updates, stable-security) als Debian 13. Grenze: das stimmt nur,
-    # solange Debian 13 stable ist
+    # Debian 12 mit Fassung gilt also als fremd. Ohne Fassung gelten nach der Nachsicht 3 (GP1-N08, GP2-N07) nur testing,
+    # unstable, experimental und sid als fremd, die nie ein veröffentlichtes Debian bezeichnen; jede andere Suite gilt als
+    # Debian. Grenze: Updates einer anderen veröffentlichten Fassung ohne Feld Version (etwa oldstable-updates) erkennt die
+    # Warnung nicht; oldstable* warnte sonst nach dem Erscheinen von Debian 14 auf jedem Server mit Debian 13
     debian=0
     while IFS= read -r e; do
       e=${e# }
@@ -1463,9 +1472,9 @@ herkunft_auswerten() {
             */*) if [ -n "${e%%/*}" ]; then
                    if [[ "${e%%/*}" =~ ^13([.-]|$) ]]; then debian=1; fi
                  else
-                   case "${e#*/}" in testing*|unstable*|experimental*|oldstable*) ;; *) debian=1 ;; esac
+                   case "${e#*/}" in testing*|unstable*|experimental*|sid*) ;; *) debian=1 ;; esac
                  fi ;;
-            testing*|unstable*|experimental*|oldstable*) ;;
+            testing*|unstable*|experimental*|sid*) ;;
             *) debian=1 ;;
           esac ;;
       esac
@@ -2965,7 +2974,11 @@ pakete_entfernen() {
   # ab 0.4.19 (F-04): offene apt-Läufe aus dem apt-Protokoll belegen; ist es nicht lesbar, bleibt der Rückbau
   # unvollständig, und ein erneuter uninstall versucht es wieder
   if ! offene_laeufe_aufloesen; then
-    unklar="$unklar; abgebrochene apt-Läufe nicht belegt (apt-Protokoll nicht lesbar, nicht so weit zurück oder Zustand nicht schreibbar): $(tr '\n' ' ' < "$ZUSTAND/apt-offen.txt" 2>/dev/null); was sie installiert haben, bleibt stehen ('uninstall --pakete-behalten' schließt ohne sie ab)"
+    # nach der Nachsicht 3: 2>/dev/null vor der Eingabeumleitung, sonst meldet die Shell eine fehlende Datei trotzdem; die
+    # Liste nur, wenn es offene Läufe gibt
+    local offen
+    offen=$(tr '\n' ' ' 2>/dev/null < "$ZUSTAND/apt-offen.txt" || true)
+    unklar="$unklar; abgebrochene apt-Läufe oder ein Plan einer früheren Fassung nicht belegt (apt-Protokoll oder Paketdatenbank nicht lesbar, Protokoll nicht so weit zurück oder Zustand nicht schreibbar)${offen:+: ${offen% }}; was sie installiert haben, bleibt stehen ('uninstall --pakete-behalten' schließt ohne sie ab)"
   fi
   # ab 0.4.19 (F-05): ohne lesbare Paketdatenbank sagt paket_da für jedes Paket "nein", und bis 0.4.18 hieß das "keine
   # Pakete zu entfernen". Nach der Nachsicht 2 (GP1-N05, GP2-N04) vor dem Kürzen von pakete-unbelegt.txt: die Liste bleibt
