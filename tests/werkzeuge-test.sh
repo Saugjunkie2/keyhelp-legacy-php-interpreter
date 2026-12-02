@@ -8,8 +8,14 @@
 #        Wert aus beiden Orten, SHA-256 der Liste zur Generation (Z08 bis Z10; R-02); das Freigabewerkzeug
 #        bindet RELEASE und install.sh an SHA256SUMS und widerruft mit der Version des Eintrags (K40 auf 0
 #        umgestellt, K49 bis K50b; F-11); Teil B: Vertrauensordner übersteht ein uninstall und wird
-#        übernommen (B29 bis B31; R-02), B09, B12, B15 und B16 auf beide Orte umgestellt (B20c, B17c neu)
-# 1.3.0:für install.sh 1.2.0 und die Werkzeuge nach der Drittprüfung vom 27.11.2026 und der Entscheidung
+#        übernommen (B29 bis B31; R-02), B09, B12, B15 und B16 auf beide Orte umgestellt (B20c, B17c neu).
+#        Nach den Gegenproben vom 02.12.2026: eine höhere Generation aus dem Zustandsordner kommt in jedem
+#        installierenden Lauf in den Vertrauensordner, auch ohne zweiten Kanal (Z11 bis Z11f, B31m bis B31p;
+#        GP2-04). K45 ohne Wettlauf: der Test ändert die Liste erst, wenn A sie fertig gelesen hat (neu.txt
+#        in seinem eigenen TMPDIR); vorher konnte das Anhängen unter Last zwischen stat und Lesen fallen,
+#        dann endete A mit "nicht eindeutig lesbar" statt "seit dem Lesen geändert" (Konsistenzbefund zu
+#        K45 nach den Gegenproben vom 02.12.2026)
+# 1.3.0: für install.sh 1.2.0 und die Werkzeuge nach der Drittprüfung vom 27.11.2026 und der Entscheidung
 #        des Betreibers vom 27.11.2026 (Freigabeliste ohne Ablaufdatum): strenges Leseverfahren der Liste
 #        (K08, K22 bis K36), alte Zeilen gueltig-bis gelten als Kommentar (K09, K32, K34, K35), unsignierte
 #        Liste oder Signatur ohne Liste (K19 bis K21), das Werkzeug prüft vorhandene und neue Liste (K37 bis
@@ -565,8 +571,8 @@ else
 fi
 
 echo "== Teil A: Schreiben des Zustands (D-003 bis D-005; ab 1.4.0 F-10 und R-02)"
-sed -n '/^ziel_ok() {/,/^}/p; /^ersetzen() {/,/^}/p; /^generation_lesen() {/,/^}/p; /^gespeicherte_generation() {/,/^}/p; /^gespeicherte_liste() {/,/^}/p; /^generation_festhalten() {/,/^}/p' "$inst" > "$t/zustand-funktionen.sh"
-pruefe Z00 test "$(grep -c '^[a-z_]*() {$' "$t/zustand-funktionen.sh")" = 6
+sed -n '/^ziel_ok() {/,/^}/p; /^ersetzen() {/,/^}/p; /^generation_lesen() {/,/^}/p; /^gespeicherte_generation() {/,/^}/p; /^gespeicherte_liste() {/,/^}/p; /^generation_uebernehmen() {/,/^}/p; /^generation_festhalten() {/,/^}/p' "$inst" > "$t/zustand-funktionen.sh"
+pruefe Z00 test "$(grep -c '^[a-z_]*() {$' "$t/zustand-funktionen.sh")" = 7
 mkdir -p "$t/ztmp"
 : > "$t/ztmp/probe"
 if sync -- "$t/ztmp/probe" 2> /dev/null; then
@@ -651,6 +657,20 @@ pruefe Z09h test "$(cat "$t/z9g-v/freigaben-liste.sha256")" = "4 $sha_b"
 # eine unlesbare Datei mit dem SHA-256: 1
 printf '4 kaputt\n' > "$t/z9g-v/freigaben-liste.sha256"
 fall Z09i 1 env LISTEN_SHA="$sha_b" bash -c "$zvorspann"'; FREIGABE_GENERATION=4; generation_festhalten' _ "$t/zustand-funktionen.sh" "$t/z9g" "$t/ztmp"
+# nach den Gegenproben vom 02.12.2026 (GP2-04): eine höhere Generation im Zustandsordner kommt in den
+# Vertrauensordner, eine niedrigere nicht; der SHA-256 einer Liste wird dabei nicht geschrieben
+mkdir -p "$t/z11" "$t/z11-v"
+printf '5\n' > "$t/z11/freigaben-generation"
+printf '3\n' > "$t/z11-v/freigaben-generation"
+fall Z11 0 bash -c "$zvorspann"'; generation_uebernehmen' _ "$t/zustand-funktionen.sh" "$t/z11" "$t/ztmp"
+pruefe Z11a test "$(cat "$t/z11-v/freigaben-generation")" = 5
+pruefe Z11b test ! -e "$t/z11-v/freigaben-liste.sha256"
+printf '2\n' > "$t/z11/freigaben-generation"
+fall Z11c 0 bash -c "$zvorspann"'; generation_uebernehmen' _ "$t/zustand-funktionen.sh" "$t/z11" "$t/ztmp"
+pruefe Z11d test "$(cat "$t/z11-v/freigaben-generation")" = 5
+printf 'x\n' > "$t/z11/freigaben-generation"
+fall Z11e 2 bash -c "$zvorspann"'; generation_uebernehmen' _ "$t/zustand-funktionen.sh" "$t/z11" "$t/ztmp"
+pruefe Z11f test "$(cat "$t/z11-v/freigaben-generation")" = 5
 
 echo "== Teil A: zweiter Kanal"
 summe1=$(sha256 "$t/r1/SHA256SUMS")
@@ -975,9 +995,17 @@ pruefe K44f openssl pkeyutl -verify -pubin -inkey "$r/schluessel/release-ed25519
 cp -r "$t/kanal" "$t/kanal45"
 mkfifo "$t/pp45"
 exec 5<> "$t/pp45"
-bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" --bisheriger-schluessel "$r/schluessel/release-ed25519.pub" "$t/kanal45/freigaben.txt" "$t/rf" "$t/fremd.key" < "$t/pp45" > "$t/a45.txt" 2>&1 &
+mkdir -p "$t/tmp45"
+TMPDIR="$t/tmp45" bash "$t/repo2/werkzeuge/freigabe-eintragen.sh" --bisheriger-schluessel "$r/schluessel/release-ed25519.pub" "$t/kanal45/freigaben.txt" "$t/rf" "$t/fremd.key" < "$t/pp45" > "$t/a45.txt" 2>&1 &
 pid45=$!
 warten_auf "$t/a45.txt" "geprüft"
+# ab 1.4.0: erst ändern, wenn A die bisherige Liste fertig gelesen hat; neu.txt entsteht in seinem
+# temporären Ordner erst nach dem letzten Lesen der Liste und vor der Passphrase (höchstens 10 Sekunden)
+for _ in $(seq 100); do
+  if compgen -G "$t/tmp45/khli-freigabe.*/neu.txt" > /dev/null; then break; fi
+  sleep 0.1
+done
+pruefe K45e compgen -G "$t/tmp45/khli-freigabe.*/neu.txt"
 printf '# geändert, während A wartet\n' >> "$t/kanal45/freigaben.txt"
 vorher=$(sha256 "$t/kanal45/freigaben.txt")
 printf '%s\n' "$PW" >&5
@@ -1282,6 +1310,19 @@ if [ "$(id -u)" = 0 ] && [ "$(cut -d. -f1 /etc/debian_version 2> /dev/null)" = 1
   cp "$t/fremd.pub" "$pin"
   fall B31k 3 bash "$t/install-kanal29.sh" --quelle "$t/r1"
   pruefe B31l test ! -e "$vpin"
+  # nach den Gegenproben vom 02.12.2026 (GP2-04): auch ein Lauf ohne zweiten Kanal übernimmt die Generation
+  # aus dem Zustandsordner, danach übersteht sie ein uninstall
+  rm -rf /var/lib/khli-php56 /var/lib/khli-php56-vertrauen
+  mkdir -m 700 /var/lib/khli-php56
+  printf '3\n' > "$gen"
+  cp "$r/schluessel/release-ed25519.pub" "$pin"
+  printf 'KHLI_VERSION=0.4.16\nSTATUS=installiert\n' > /var/lib/khli-php56/zustand.env
+  fall B31m 0 bash "$inst" --quelle "$t/r1" --ohne-zweiten-kanal
+  pruefe B31n test "$(cat "$vgen")" = 3
+  rm -rf /var/lib/khli-php56
+  rm -f "$KHLI_TEST_AUFRUF"
+  fall B31o 5 bash "$t/install-kanal29b.sh" --quelle "$t/r1"
+  pruefe B31p test ! -e "$KHLI_TEST_AUFRUF"
   unset KHLI_TEST_AUFRUF KHLI_TEST_ZUSTAND KHLI_TEST_SPERRE
 else
   echo "== Teil B übersprungen (nur als root unter Debian 13 amd64 ohne PHP 5.6 dieses Projekts)"

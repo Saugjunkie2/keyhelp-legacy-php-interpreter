@@ -32,8 +32,10 @@
 #        SHA256SUMS und RELEASE werden streng gelesen: nur druckbares ASCII, jede Zeile mit LF, keine
 #        NUL-Zeichen, RELEASE mit genau den elf Feldern und einem DATUM, das es gibt (F-14). Ohne --version
 #        und --quelle wird das neueste Release einmal über RELEASE von releases/latest aufgelöst, danach
-#        kommen alle Dateien vom festen Pfad releases/download/v<version> (E-0095).
-# 1.2.0:Befunde der Drittprüfung vom 27.11.2026 und Entscheidung des Betreibers vom 27.11.2026: die
+#        kommen alle Dateien vom festen Pfad releases/download/v<version> (E-0095). Nach den Gegenproben
+#        vom 02.12.2026: jeder installierende Lauf übernimmt vor dem zweiten Kanal eine höhere Generation
+#        aus /var/lib/khli-php56 in den Vertrauensordner, auch mit --ohne-zweiten-kanal (GP2-04).
+# 1.2.0: Befunde der Drittprüfung vom 27.11.2026 und Entscheidung des Betreibers vom 27.11.2026: die
 #        Freigabeliste hat kein Ablaufdatum mehr, eine Zeile "# gueltig-bis" älterer Listen gilt als
 #        Kommentar; die Liste wird streng gelesen, nur mit Bash-Mitteln: genau ein Kopf
 #        "# generation <n>" als Dezimalzahl ohne führende Null, feste Form der Einträge, jeder SHA-256 nur
@@ -627,6 +629,22 @@ gespeicherte_liste() {
   [ "${BASH_REMATCH[1]}" != "$1" ] || printf '%s\n' "${BASH_REMATCH[2]}"
 }
 
+generation_uebernehmen() {
+  # nach den Gegenproben vom 02.12.2026 (GP2-04), in jedem installierenden Lauf vor dem zweiten Kanal und
+  # auch mit --ohne-zweiten-kanal: steht unter $ZUSTAND_ORDNER eine höhere Generation als im
+  # Vertrauensordner (ein Server, auf dem bisher nur install.sh bis 1.2.0 lief), kommt sie dorthin, damit
+  # ein späteres uninstall sie nicht mitnimmt. Der Vertrauensordner gehört nur install.sh, dessen eigene
+  # Sperre hier schon gilt; der SHA-256 einer Liste wird dabei nicht geschrieben, er gehört zu einer
+  # beobachteten Liste. Rückgabe 2, wenn eine der Dateien da, aber nicht lesbar ist, 1, wenn das Schreiben
+  # scheitert
+  local v z
+  v=$(generation_lesen "$VERTRAUEN_ORDNER/freigaben-generation") || return 2
+  z=$(generation_lesen "$ZUSTAND_ORDNER/freigaben-generation") || return 2
+  [ "$z" -gt "$v" ] || return 0
+  printf '%s\n' "$z" > "$tmp/generation-uebernommen" || return 1
+  ersetzen "$VERTRAUEN_ORDNER/freigaben-generation" "$tmp/generation-uebernommen"
+}
+
 generation_festhalten() {
   # in jedem installierenden Lauf unter beiden Sperren: neu gelesen und nur steigend geschrieben (D-003).
   # Ab 1.3.0 (F-10, R-02): Rückgabe 2, wenn inzwischen eine höhere Generation festgehalten ist (dann in
@@ -795,6 +813,14 @@ main() {
     done
     schluessel_abgleichen
     schluessel_uebernehmen || fehler "der festgehaltene Schlüssel ließ sich nicht nach $PIN_VERTRAUEN übernehmen; nichts installiert" 4
+    # nach den Gegenproben vom 02.12.2026 (GP2-04): die Generation ebenso, unabhängig vom zweiten Kanal
+    local rc_gen=0
+    generation_uebernehmen || rc_gen=$?
+    case $rc_gen in
+      0) ;;
+      2) fehler "die gespeicherte Generation in $VERTRAUEN_ORDNER/freigaben-generation oder $ZUSTAND_ORDNER/freigaben-generation ist nicht lesbar; nichts installiert. Datei prüfen; ohne sie gilt jede gültige Liste wieder als neu" 5 ;;
+      *) fehler "die Generation aus $ZUSTAND_ORDNER ließ sich nicht nach $VERTRAUEN_ORDNER übernehmen; nichts installiert" 4 ;;
+    esac
   fi
   zweiter_kanal
 

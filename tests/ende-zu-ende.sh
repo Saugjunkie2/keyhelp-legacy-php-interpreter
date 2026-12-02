@@ -1,5 +1,12 @@
 #!/bin/bash
-# ende-zu-ende.sh - Version 1.1.1
+# ende-zu-ende.sh - Version 1.2.0
+# 1.2.0: für install.sh 1.3.0 (Gegenprobe 2 vom 02.12.2026, GP2-02): install.sh hält Schlüssel und
+#        Generation auch im Vertrauensordner /var/lib/khli-php56-vertrauen fest, den khli-php56 uninstall
+#        nicht löscht. Der Test sichert dort Schlüssel, Generation und SHA-256 der Freigabeliste und stellt
+#        sie am Ende wieder her; gab es den Ordner vorher nicht, entfernt er ihn. Sonst bliebe der
+#        Wegwerf-Schlüssel dort, und das nächste echte install.sh endete mit Exit 3. E04c prüft den
+#        Schlüssel an beiden Orten; --neuer-schluessel gilt, wenn an einem der beiden Orte schon ein
+#        Schlüssel festgehalten ist
 # 1.1.1: das Wegwerf-Release ist ohne git gebaut (COMMIT=unbekannt); release-pruefen.sh ab 1.2.0 prüft es
 #        nur mit --testrelease (Drittprüfung vom 27.11.2026, D-015)
 # 1.1.0: für install.sh 1.1.0 (Drittprüfung vom 26.11.2026, F-020): der festgehaltene Schlüssel und die
@@ -36,15 +43,35 @@ if [ $# -eq 3 ]; then [ "$3" = --voll ] || fehler "drittes Argument: --voll" 2; 
 [ -f /var/lib/khli-php56/zustand.env ] || fehler "PHP 5.6 dieses Projekts ist nicht installiert (zuerst install)" 4
 [ -f "$erg" ] || fehler "Ergänzungssatz nicht gefunden: $erg" 4
 
+# ab 1.2.0 (GP2-02): der Vertrauensordner von install.sh 1.3.0 ist, wenn es ihn gibt, ein echter Ordner
+VERTRAUEN=/var/lib/khli-php56-vertrauen
+if [ -e "$VERTRAUEN" ] || [ -L "$VERTRAUEN" ]; then
+  [ -d "$VERTRAUEN" ] && [ ! -L "$VERTRAUEN" ] || fehler "$VERTRAUEN ist kein Ordner; erst prüfen" 4
+fi
+
 t=$(mktemp -d /var/tmp/khli-e2e.XXXXXX)
 PIN=/var/lib/khli-php56/release-ed25519.pub
 GEN=/var/lib/khli-php56/freigaben-generation
-[ -f "$PIN" ] && cp -p -- "$PIN" "$t/pin-vorher"
-[ -f "$GEN" ] && cp -p -- "$GEN" "$t/gen-vorher"
+VPIN=$VERTRAUEN/release-ed25519.pub
+VGEN=$VERTRAUEN/freigaben-generation
+VLISTE=$VERTRAUEN/freigaben-liste.sha256
+vertrauen_vorher=0
+[ -d "$VERTRAUEN" ] && vertrauen_vorher=1
+mkdir "$t/vorher"
+# je Datei eine Sicherung unter $t/vorher/<name>; eine fehlende Datei hat keine Sicherung
+for f in "$PIN" "$GEN" "$VPIN" "$VGEN" "$VLISTE"; do
+  ziel=$t/vorher/$(printf '%s' "$f" | tr '/' '_')
+  if [ -f "$f" ]; then cp -p -- "$f" "$ziel" || { rm -rf -- "$t"; fehler "$f lässt sich nicht sichern; nichts geändert" 4; }; fi
+done
 wiederherstellen() {
-  # festgehaltener Schlüssel und Generation wie vor dem Test; der Wegwerf-Schlüssel bleibt nicht
-  if [ -f "$t/pin-vorher" ]; then cp -p -- "$t/pin-vorher" "$PIN"; else rm -f -- "$PIN"; fi
-  if [ -f "$t/gen-vorher" ]; then cp -p -- "$t/gen-vorher" "$GEN"; else rm -f -- "$GEN"; fi
+  # festgehaltener Schlüssel, Generation und SHA-256 der Liste an beiden Orten wie vor dem Test; der
+  # Wegwerf-Schlüssel bleibt nicht. Fehlte der Vertrauensordner vorher, wird er entfernt
+  local f s
+  for f in "$PIN" "$GEN" "$VPIN" "$VGEN" "$VLISTE"; do
+    s=$t/vorher/$(printf '%s' "$f" | tr '/' '_')
+    if [ -f "$s" ]; then cp -p -- "$s" "$f"; else rm -f -- "$f"; fi
+  done
+  if [ "$vertrauen_vorher" = 0 ]; then rm -rf -- "$VERTRAUEN"; fi
   rm -rf -- "$t"
 }
 trap wiederherstellen EXIT
@@ -66,10 +93,12 @@ bedingung() {
   else fehl=$((fehl + 1)); printf 'FEHL %-4s nicht erfüllt: %s\n' "$name" "$*"; fi
 }
 
-printf 'ende-zu-ende 1.1.1, %s, Debian %s, KeyHelp-Server, installiert: %s\n' "$(openssl version | cut -d' ' -f1-2)" \
+printf 'ende-zu-ende 1.2.0, %s, Debian %s, KeyHelp-Server, installiert: %s\n' "$(openssl version | cut -d' ' -f1-2)" \
   "$(cat /etc/debian_version)" "$(sed -n 's/^KHLI_VERSION=//p' /var/lib/khli-php56/zustand.env | tail -n 1)"
 printf 'Ergänzungssatz %s, SHA-256 %s\n' "$(basename -- "$erg")" "$(sha256 "$erg")"
-printf 'festgehaltener Schlüssel vorher: %s\n' "$([ -f "$t/pin-vorher" ] && echo "SHA256:$(schluessel_fingerabdruck "$t/pin-vorher")" || echo keiner)"
+vorher_fp() { local s; s=$t/vorher/$(printf '%s' "$1" | tr '/' '_'); if [ -f "$s" ]; then echo "SHA256:$(schluessel_fingerabdruck "$s" || echo unlesbar)"; else echo keiner; fi; }
+printf 'festgehaltener Schlüssel vorher: %s (Zustand), %s (Vertrauensordner, %s)\n' "$(vorher_fp "$PIN")" "$(vorher_fp "$VPIN")" \
+  "$([ "$vertrauen_vorher" = 1 ] && echo vorhanden || echo 'fehlt, wird am Ende entfernt')"
 openssl genpkey -algorithm ed25519 -aes-256-cbc -pass "pass:$PW" -out "$t/test.key" 2> /dev/null || fehler "kein Wegwerf-Schlüssel" 4
 openssl pkey -in "$t/test.key" -passin "pass:$PW" -pubout -out "$t/test.pub" || fehler "kein öffentlicher Schlüssel" 4
 test_fp=$(schluessel_fingerabdruck "$t/test.pub")
@@ -83,11 +112,12 @@ rm -f "$t/pw"
 schritt E03 0 bash "$wurzel/werkzeuge/release-pruefen.sh" --testrelease "$t/release" "$t/test.pub"
 # ein schon festgehaltener echter Schlüssel ist anders als der Wegwerf-Schlüssel: dann --neuer-schluessel
 neu=()
-[ -f "$t/pin-vorher" ] && neu=(--neuer-schluessel)
+if [ -f "$PIN" ] || [ -f "$VPIN" ]; then neu=(--neuer-schluessel); fi
 ZEILEN=14 schritt E04 0 bash "$t/release/install.sh" --quelle "$t/release" --ohne-zweiten-kanal ${neu[@]+"${neu[@]}"}
 bedingung E04a grep -q 'starte khli-php56.sh update' "$t/E04.txt"
 bedingung E04b grep -q 'fertig: Release' "$t/E04.txt"
-bedingung E04c test "$(schluessel_fingerabdruck "$PIN")" = "$test_fp"
+# ab 1.2.0 (GP2-02) an beiden Orten, im Zustand und im Vertrauensordner
+bedingung E04c test "$(schluessel_fingerabdruck "$PIN")" = "$test_fp" -a "$(schluessel_fingerabdruck "$VPIN")" = "$test_fp"
 schritt E05 0 /usr/local/sbin/khli-php56 check
 if [ "$voll" = 1 ]; then
   ZEILEN=14 schritt E06 0 bash "$t/release/install.sh" --quelle "$t/release" --ohne-zweiten-kanal -- --neu-aufbauen
@@ -101,5 +131,5 @@ tail -n 2 /var/log/khli-php56/install-sh.log | sed 's/^/     | /'
 # install.sh muss die Liste ablehnen (Exit 3, sperrt im Zweifel)
 schritt E10 3 bash "$t/release/install.sh" --quelle "$t/release" --nur-pruefen
 bedingung E10a grep -q 'keine gültige Signatur' "$t/E10.txt"
-printf 'Schritte: %d wie erwartet, %d anders (festgehaltener Schlüssel und Generation werden jetzt wiederhergestellt)\n' "$ok" "$fehl"
+printf 'Schritte: %d wie erwartet, %d anders (festgehaltener Schlüssel, Generation und SHA-256 der Liste werden jetzt an beiden Orten wiederhergestellt)\n' "$ok" "$fehl"
 [ "$fehl" -eq 0 ]

@@ -1,5 +1,9 @@
 #!/bin/bash
-# installer-eingang.sh - Version 1.0.0 (2026-12-02)
+# installer-eingang.sh - Version 1.1.0 (2026-12-02)
+# 1.1.0: die Ausgabe eines Falls wird über eine Befehlsersetzung gelesen; sie endet erst, wenn alle Schreiber
+#        ihr Ende der Ausgabe geschlossen haben, auch das tee, mit dem der Installer ab protokoll_start ins
+#        Protokoll schreibt. Vorher wartete der Test nur auf bash, und eine späte Fehlerzeile konnte unter Last
+#        noch fehlen, wenn grep las (Gegenprobe 2 vom 02.12.2026, GP2-11)
 # 1.0.0: erster öffentlicher Test des echten Installers (Drittprüfung vom 01.12.2026, R-05). Er startet
 #        installer/khli-php56.sh als root für Fälle, die vor jedem Download und ohne KeyHelp enden: falsche oder
 #        fehlende Befehle und Optionen (Exit 2), check, status und uninstall ohne Installation (Exit 1), install
@@ -69,9 +73,11 @@ ausgabe_hat() { grep -qF -- "$1" "$t/aus.txt"; }
 fall() {
   # $1 Name, $2 erwarteter Exit-Code, $3 Text, der in der Ausgabe stehen muss ("" für keinen), dann der Befehl.
   # Die Ausgabe steht in $t/aus.txt; danach muss nichts angelegt sein.
-  local name=$1 soll=$2 text=$3 ist=0 grund=""
+  local name=$1 soll=$2 text=$3 ist=0 grund="" aus
   shift 3
-  "$@" > "$t/aus.txt" 2>&1 < /dev/null || ist=$?
+  # ab 1.1.0 (GP2-11) über eine Befehlsersetzung, die auf alle Schreiber wartet, auch auf das tee des Protokolls
+  aus=$("$@" 2>&1 < /dev/null) || ist=$?
+  printf '%s\n' "$aus" > "$t/aus.txt"
   if [ "$ist" != "$soll" ]; then grund="Exit $ist, erwartet $soll"
   elif [ -n "$text" ] && ! ausgabe_hat "$text"; then grund="Ausgabe ohne \"$text\""
   elif ! grund=$(nichts_angelegt); then :
