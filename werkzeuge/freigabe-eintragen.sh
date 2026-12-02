@@ -1,5 +1,5 @@
 #!/bin/bash
-# freigabe-eintragen.sh - Version 1.3.0
+# freigabe-eintragen.sh - Version 1.4.0
 # Führt die Freigabeliste für den zweiten Kanal: trägt ein signiertes Release als gültig ein oder widerruft
 # es und signiert die Liste neu. install.sh startet ab 1.1.0 nur mit einer gültigen Liste, in der das
 # Release als gueltig steht (docs/signatur.md).
@@ -25,7 +25,15 @@
 # zweiten Kanal (zwischen den beiden Uploads lehnt install.sh die Liste kurz ab).
 # Exit: 0 eingetragen und geprüft, 1 ein anderer Lauf ist aktiv, Lesen oder Schreiben gescheitert,
 #       2 falscher Aufruf, 3 Signatur, Liste oder Release falsch, 4 Voraussetzung fehlt
+# Beim Eintragen als gültig müssen RELEASE und install.sh zu dem signierten SHA256SUMS passen. Für einen
+# Widerruf genügen SHA256SUMS und SHA256SUMS.sig; die Version kommt aus dem Eintrag der Liste.
 #
+# 1.4.0: Befund F-11 der Drittprüfung vom 01.12.2026 zu 0.4.18: RELEASE und install.sh werden an das
+#        signierte SHA256SUMS gebunden (genau ein Eintrag, gleicher SHA-256), sonst Exit 3 ohne Schreiben;
+#        vorher konnte eine nach dem Signieren geänderte RELEASE eine falsche Version in die Liste bringen.
+#        Ein Widerruf braucht nur SHA256SUMS und SHA256SUMS.sig und nimmt die Version aus dem Eintrag der
+#        Liste, damit eine fehlende, beschädigte oder abweichende RELEASE keinen Widerruf blockiert; weicht
+#        eine gebundene RELEASE ab, gibt es nur eine Warnung
 # 1.3.0: Befunde der Drittprüfung vom 27.11.2026 und Entscheidung des Betreibers vom 27.11.2026: die Liste
 #        hat kein Ablaufdatum mehr, --gueltig-tage und --erneuern entfallen; eine vorhandene Liste ohne .sig
 #        und eine .sig ohne Liste geben Exit 3, neu angelegt wird nur, wenn beide fehlen (D-011); die
@@ -71,7 +79,10 @@ if [ $# -eq 5 ]; then
   muster='^[A-Za-z0-9.,:;()/+_-]+( [A-Za-z0-9.,:;()/+_-]+)*$'
   [[ $grund =~ $muster ]] && [ "${#grund}" -le 200 ] || fehler "Grund nur in ASCII ohne Anführungszeichen, mit einzelnen Leerzeichen zwischen den Wörtern, höchstens 200 Zeichen" 2
 fi
-for f in SHA256SUMS SHA256SUMS.sig install.sh RELEASE; do
+# ab 1.4.0 braucht ein Widerruf nur das signierte SHA256SUMS (F-11)
+pflicht="SHA256SUMS SHA256SUMS.sig"
+[ "$modus" = widerrufen ] || pflicht="$pflicht install.sh RELEASE"
+for f in $pflicht; do
   [ -f "$dir/$f" ] || fehler "im Release fehlt $f" 4
 done
 ordner=$(dirname -- "$liste")
@@ -102,12 +113,34 @@ gesperrt=1
 pruefen() { openssl pkeyutl -verify -pubin -inkey "${3:-$pub}" -rawin -in "$1" -sigfile "$2" > /dev/null 2>&1; }
 stand() { if [ -e "$1" ]; then sha256 "$1"; else printf 'fehlt\n'; fi; }
 
-schluessel_auslesen "$dir/install.sh" > "$tmp/release.pem"
-[ "$(schluessel_fingerabdruck "$tmp/release.pem" || true)" = "$fingerabdruck" ] || fehler "install.sh im Release vertraut einem anderen Schlüssel als schluessel/release-ed25519.pub" 3
+gebunden() (
+  # ab 1.4.0 (F-11): $1 Dateiname. 0, wenn das (schon gültig signierte) SHA256SUMS genau eine Zeile
+  # "<sha256>  <name>" für ihn hat und die Datei im Release genau diesen SHA-256 hat
+  LC_ALL=C
+  local z n=0 soll=""
+  while IFS= read -r z; do
+    if [ "${z:66}" = "$1" ] && [[ ${z:0:66} =~ ^[0-9a-f]{64}\ \ $ ]]; then n=$((n + 1)); soll=${z:0:64}; fi
+  done < "$dir/SHA256SUMS"
+  [ "$n" -eq 1 ] && [ -f "$dir/$1" ] && [ "$(sha256 "$dir/$1")" = "$soll" ]
+)
+
 pruefen "$dir/SHA256SUMS" "$dir/SHA256SUMS.sig" || fehler "das Release ist nicht mit dem Schlüssel des Repositorys signiert; eingetragen werden nur signierte Releases" 3
-version=$(sed -n 's/^VERSION=//p' "$dir/RELEASE")
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fehler "RELEASE nennt keine gültige Version" 3
 summe=$(sha256 "$dir/SHA256SUMS")
+version=""
+if [ "$modus" = gueltig ]; then
+  # ab 1.4.0 (F-11): eingetragen wird nur, was zum signierten SHA256SUMS passt
+  gebunden RELEASE && gebunden install.sh \
+    || fehler "RELEASE oder install.sh passt nicht zu SHA256SUMS (kein Eintrag, doppelt oder anderer SHA-256); nichts geändert. Erst werkzeuge/release-pruefen.sh" 3
+  schluessel_auslesen "$dir/install.sh" > "$tmp/release.pem"
+  [ "$(schluessel_fingerabdruck "$tmp/release.pem" || true)" = "$fingerabdruck" ] || fehler "install.sh im Release vertraut einem anderen Schlüssel als schluessel/release-ed25519.pub" 3
+  version=$(sed -n 's/^VERSION=//p' "$dir/RELEASE")
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fehler "RELEASE nennt keine gültige Version" 3
+elif gebunden RELEASE; then
+  # beim Widerruf nur zum Vergleich mit dem Eintrag (unten)
+  version=$(sed -n 's/^VERSION=//p' "$dir/RELEASE")
+else
+  meldung "Hinweis: RELEASE fehlt oder passt nicht zu SHA256SUMS; widerrufen wird der Eintrag mit diesem SHA256SUMS und der Version aus der Liste"
+fi
 datum=$(date -u +%Y-%m-%d)
 
 # ab 1.3.0 gilt eine vorhandene Liste nur mit ihrer Signatur und eine Signatur nur mit ihrer Liste; neu
@@ -150,8 +183,13 @@ case "$modus" in
     [ -z "$eintrag" ] || fehler "Release $version mit diesem SHA256SUMS steht schon in der Liste" 2
     printf '%s %s gueltig %s\n' "$version" "$summe" "$datum" >> "$tmp/eintraege.txt" ;;
   widerrufen)
-    [ -n "$eintrag" ] || fehler "Release $version mit diesem SHA256SUMS steht nicht in der Liste; widerrufen wird nur ein eingetragenes" 2
-    [ "${eintrag%% *}" = "$version" ] || fehler "die Liste führt dieses SHA256SUMS unter der Version ${eintrag%% *}, das Release nennt $version; nichts geändert" 3
+    [ -n "$eintrag" ] || fehler "das Release mit dem SHA256SUMS $summe${version:+ (Version $version)} steht nicht in der Liste; widerrufen wird nur ein eingetragenes" 2
+    # ab 1.4.0 (F-11) gilt die Version des Eintrags: der Eintrag ist über den SHA-256 des signierten
+    # SHA256SUMS eindeutig, und ein Widerruf darf nie an einer abweichenden RELEASE scheitern
+    if [ -n "$version" ] && [ "${eintrag%% *}" != "$version" ]; then
+      meldung "WARNUNG: die Liste führt dieses SHA256SUMS unter der Version ${eintrag%% *}, RELEASE nennt $version; widerrufen wird der Eintrag mit der Version ${eintrag%% *}"
+    fi
+    version=${eintrag%% *}
     while IFS= read -r z; do
       r=${z#* }
       if [ "${r%% *}" = "$summe" ]; then

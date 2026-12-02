@@ -1,5 +1,10 @@
 #!/bin/bash
-# release-pruefen.sh - Version 1.2.0
+# release-pruefen.sh - Version 1.3.0
+# 1.3.0: SHA256SUMS und RELEASE werden streng gelesen wie in install.sh ab 1.3.0, mit eigenem Code:
+#        höchstens 1 MiB beziehungsweise 4096 Bytes, nur druckbares ASCII und LF, jede Zeile mit LF, keine
+#        NUL-Zeichen; SHA256SUMS ohne doppelte Namen und ohne SHA256SUMS selbst, RELEASE mit genau den elf
+#        Feldern in der Form FELD=wert und einem DATUM, das es gibt (Drittprüfung vom 01.12.2026 zu
+#        0.4.18, F-14)
 # 1.2.0: verglichen wird mit den Dateien des Commits, den RELEASE nennt (git cat-file blob), nicht mit dem
 #        Arbeitsbaum; gibt es in diesem Klon den Tag v<version>, muss er auf diesen Commit zeigen;
 #        COMMIT=unbekannt nur mit --testrelease, dann gegen den Arbeitsbaum (Drittprüfung vom 27.11.2026,
@@ -52,13 +57,46 @@ openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in "$dir/SHA256SUMS" -sigfi
   || fehler "die Signatur von SHA256SUMS passt nicht zu SHA256:$fingerabdruck" 3
 meldung "Signatur gültig, Schlüssel SHA256:$fingerabdruck"
 
+zeilen_streng() (
+  # ab 1.3.0 (F-14): $1 Datei, $2 Höchstgröße in Bytes. 0, wenn die Datei 1 bis $2 Bytes hat, nur aus
+  # druckbarem ASCII und LF besteht und jede Zeile mit LF endet. LC_ALL=C, damit ${#zeile} Bytes zählt;
+  # bash verwirft NUL-Zeichen beim Lesen, dann ist die gezählte Länge kleiner als die Datei
+  LC_ALL=C
+  local datei=$1 max=$2 groesse gelesen=0 zeile=""
+  [ -f "$datei" ] && [ ! -L "$datei" ] || exit 1
+  groesse=$(stat -c %s -- "$datei") || exit 1
+  [ "$groesse" -ge 1 ] && [ "$groesse" -le "$max" ] || exit 1
+  while IFS= read -r zeile; do
+    case $zeile in *[![:print:]]*) exit 1 ;; esac
+    gelesen=$((gelesen + ${#zeile} + 1))
+  done < "$datei"
+  [ -z "$zeile" ] && [ "$gelesen" -eq "$groesse" ]
+)
+zeitpunkt_echt() {
+  # ab 1.3.0 (F-14): $1 JJJJ-MM-TTThh:mm:ssZ; 0, wenn es den Tag gibt und die Uhrzeit 00:00:00 bis 23:59:59 ist
+  [[ $1 =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z$ ]] || return 1
+  local j=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) t=$((10#${BASH_REMATCH[3]})) letzter=31
+  local h=$((10#${BASH_REMATCH[4]})) mi=$((10#${BASH_REMATCH[5]})) s=$((10#${BASH_REMATCH[6]}))
+  case $m in
+    4|6|9|11) letzter=30 ;;
+    2) letzter=28
+       if [ $((j % 4)) -eq 0 ] && { [ $((j % 100)) -ne 0 ] || [ $((j % 400)) -eq 0 ]; }; then letzter=29; fi ;;
+  esac
+  [ "$j" -ge 1 ] && [ "$m" -ge 1 ] && [ "$m" -le 12 ] && [ "$t" -ge 1 ] && [ "$t" -le "$letzter" ] \
+    && [ "$h" -le 23 ] && [ "$mi" -le 59 ] && [ "$s" -le 59 ]
+}
+
+zeilen_streng "$dir/SHA256SUMS" 1048576 \
+  || fehler "SHA256SUMS: jede Zeile braucht ein Zeilenende, erlaubt sind nur druckbare ASCII-Zeichen ohne NUL, höchstens 1 MiB" 3
 muster='^[0-9a-f]{64}  ([A-Za-z0-9][A-Za-z0-9._+-]{0,127})$'
 gelistet=""
 n=0
-while IFS= read -r zeile || [ -n "$zeile" ]; do
+while IFS= read -r zeile; do
   n=$((n + 1))
   [[ $zeile =~ $muster ]] || fehler "SHA256SUMS: Zeile $n hat nicht die Form <sha256>  <datei>" 3
   name=${BASH_REMATCH[1]}
+  case "$name" in SHA256SUMS|SHA256SUMS.sig) fehler "SHA256SUMS: $name darf nicht darin stehen" 3 ;; esac
+  case " $gelistet " in *" $name "*) fehler "SHA256SUMS: $name steht doppelt darin" 3 ;; esac
   [ -f "$dir/$name" ] || fehler "SHA256SUMS nennt $name, die Datei fehlt" 3
   [ "$(sha256 "$dir/$name")" = "${zeile:0:64}" ] || fehler "SHA-256 von $name weicht von SHA256SUMS ab" 3
   gelistet="$gelistet $name"
@@ -69,6 +107,17 @@ for f in "$dir"/*; do
   case " $gelistet " in *" $name "*) ;; *) fehler "$name liegt im Release, steht aber nicht in SHA256SUMS" 3 ;; esac
 done
 meldung "$n Dateien stimmen mit SHA256SUMS überein"
+
+# ab 1.3.0 (F-14): RELEASE streng, nur die elf bekannten Felder in der Form FELD=wert
+felder=" PRODUKT VERSION SYSTEM INSTALLER ERGAENZUNG ORIGINAL ORIGINAL_SHA256 INSTALL_SH_MIN INSTALL_SH_VERSION COMMIT DATUM "
+zeilen_streng "$dir/RELEASE" 4096 \
+  || fehler "RELEASE: höchstens 4096 Bytes, jede Zeile braucht ein Zeilenende, erlaubt sind nur druckbare ASCII-Zeichen ohne NUL" 3
+n=0
+while IFS= read -r zeile; do
+  n=$((n + 1))
+  [[ $zeile =~ ^([A-Z][A-Z0-9_]{0,31})=[A-Za-z0-9._:+-]{0,128}$ ]] || fehler "RELEASE: Zeile $n ist ungültig" 3
+  case "$felder" in *" ${BASH_REMATCH[1]} "*) ;; *) fehler "RELEASE: unbekanntes Feld ${BASH_REMATCH[1]}" 3 ;; esac
+done < "$dir/RELEASE"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/khli-pruefen.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
@@ -135,7 +184,7 @@ o_sha=$(sed -n 's/^ORIGINAL_SHA256=\([0-9a-f]*\)$/\1/p' "$dir/khli-php56.sh")
 i_version=$(sed -n 's/^INSTALL_SH_VERSION=\([0-9.]*\)$/\1/p' "$dir/install.sh")
 [ "$(rel INSTALL_SH_VERSION)" = "$i_version" ] || fehler "RELEASE nennt install.sh $(rel INSTALL_SH_VERSION), im Release liegt $i_version" 3
 [ "$(printf '%s\n%s\n' "$(rel INSTALL_SH_MIN)" "$i_version" | sort -V | tail -n 1)" = "$i_version" ] || fehler "RELEASE verlangt install.sh ab $(rel INSTALL_SH_MIN), im Release liegt $i_version" 3
-[[ "$(rel DATUM)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fehler "RELEASE: DATUM ist ungültig" 3
+zeitpunkt_echt "$(rel DATUM)" || fehler "RELEASE: DATUM $(rel DATUM) ist ungültig" 3
 meldung "RELEASE passt zum Installer $version, zum Originalpaket, zum Ergänzungssatz $erg_version und zu install.sh $i_version"
 
 bash "$dir/install.sh" --quelle "$dir" --nur-pruefen --ohne-zweiten-kanal > "$tmp/install.txt" 2>&1 \

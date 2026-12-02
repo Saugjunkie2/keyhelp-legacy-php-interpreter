@@ -1,5 +1,10 @@
 #!/bin/bash
-# release-bauen.sh - Version 1.2.0
+# release-bauen.sh - Version 1.3.0
+# 1.3.0: Releases verlangen install.sh ab 1.3.0 (INSTALL_SH_MIN): Vertrauenszustand im eigenen Ordner
+#        /var/lib/khli-php56-vertrauen, der ein uninstall übersteht, SHA-256 der Freigabeliste zur
+#        Generation, eine kleinere Generation wird auch unter der Sperre abgelehnt, SHA256SUMS und RELEASE
+#        streng gelesen, das neueste Release einmal aufgelöst (Drittprüfung vom 01.12.2026 zu 0.4.18,
+#        F-10, F-14, R-02; E-0095). Ältere install.sh lehnen solche Releases mit Exit 4 ab, gewollt
 # 1.2.0: Releases verlangen install.sh ab 1.2.0 (INSTALL_SH_MIN): strenges Leseverfahren der Freigabeliste
 #        ohne Ablaufdatum, Generation vor dem Installer festgehalten, Exit 6; der Bau bricht ab, wenn
 #        install.sh im Arbeitsbaum älter ist als INSTALL_SH_MIN (Drittprüfung vom 27.11.2026, D-003 bis
@@ -23,7 +28,7 @@ hier=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 wurzel=$(cd "$hier/.." && pwd)
 # shellcheck source=werkzeuge/gemeinsam.sh
 . "$hier/gemeinsam.sh"
-INSTALL_SH_MIN=1.2.0
+INSTALL_SH_MIN=1.3.0
 
 schluessel=$wurzel/schluessel/release-ed25519.pub
 ohne_git=0
