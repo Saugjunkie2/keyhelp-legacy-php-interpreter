@@ -139,7 +139,10 @@
 #        nicht mit 13 beginnt (GP1-N02); zusätzliche, nicht festgehaltene Erweiterungen gehen nicht durch ldd (GP1-N03);
 #        pakete-unbelegt.txt verliert Pakete, die nicht mehr installiert sind, und leer entfällt sie (GP2-N01); eine
 #        geänderte Datei unter bin/ oder sbin/, die keine ELF-Datei ist und die check nie ausführt (composer, pie, pear,
-#        Skripte), ist nur ein Hinweis; die vier Programme, Erweiterungen und ELF-Dateien bleiben Befunde (GP2-N02)
+#        Skripte), ist nur ein Hinweis; die vier Programme, Erweiterungen und ELF-Dateien bleiben Befunde (GP2-N02). Nach
+#        der Nachsicht 2 (E-0106): ist die Paketdatenbank nicht lesbar, ändert altlauf_belegen nichts und der Rückbau
+#        entfernt kein Paket, auch pakete-unbelegt.txt bleibt (GP1-N05, GP2-N04); ohne Fassung gelten die Suiten testing,
+#        unstable, experimental und oldstable* als fremd (GP1-N04, GP2-N03)
 # 0.4.18: Befunde der Drittprüfung vom 27.11.2026 (D-001 bis D-035) und der zwei Gegenproben danach (GP1, GP2):
 #        Prozesse des Dienstes über /proc, auch ohne PID-Datei, mit Arbeitsprozessen und gelöschtem Programm;
 #        uninstall hält den Dienst vor KeyHelps uninstall.sh an, entfernt nichts, solange einer läuft, und
@@ -1362,6 +1365,12 @@ altlauf_belegen() {
   # ist oder der Zustand nicht geschrieben werden kann
   local belegt p st behalten="" weg=""
   [ -e "$ZUSTAND/.manuell-vorher-lauf" ] || return 0
+  # nach der Nachsicht 2 (GP1-N05, GP2-N04): ohne lesbare Paketdatenbank sagt paket_stand "fehlt", und ein unbelegtes Paket
+  # bliebe als eigenes im Plan; dann bleiben Merkdatei und Listen unverändert (Rückgabe 1, der Rückbau bleibt unvollständig)
+  if ! dpkg_lesbar; then
+    meldung "Warnung: die Paketdatenbank lässt sich nicht lesen; der Plan aus einem abgebrochenen Lauf einer früheren Fassung bleibt unbelegt"
+    return 1
+  fi
   belegt=$(lauf_pakete '*') || return 1
   belegt=$(awk '{print $1}' <<< "$belegt")
   while IFS= read -r p; do
@@ -1438,10 +1447,12 @@ herkunft_auswerten() {
       quelle=${BASH_REMATCH[2]}
       quelle=${quelle% \[*\]}
     fi
-    # nach den Gegenproben (GP1-08) und der Nachsicht 1 (GP1-N02): Kennung Debian oder Debian-Security; apt druckt
-    # Kennung:Fassung/Suite und ohne Feld Version in der Release-Datei nur Kennung:Suite (trixie-updates:
-    # Debian:stable-updates). Ohne Fassung keine Warnung; mit Fassung muss sie mit 13 beginnen (13, 13.2, 13-updates);
-    # Quellen von Debian 12, testing oder unstable gelten als fremd
+    # nach den Gegenproben (GP1-08) und den Nachsichten 1 und 2 (GP1-N02, GP1-N04, GP2-N03): Kennung Debian oder
+    # Debian-Security; apt druckt Kennung:Fassung/Suite und ohne Feld Version in der Release-Datei nur Kennung:Suite
+    # (trixie-updates: Debian:stable-updates). Mit Fassung muss sie mit 13 beginnen (13, 13.2, 13-updates), eine Quelle von
+    # Debian 12 mit Fassung gilt also als fremd. Ohne Fassung gelten die Suiten testing, unstable, experimental und
+    # oldstable* als fremd, jede andere (stable, stable-updates, stable-security) als Debian 13. Grenze: das stimmt nur,
+    # solange Debian 13 stable ist
     debian=0
     while IFS= read -r e; do
       e=${e# }
@@ -1449,7 +1460,12 @@ herkunft_auswerten() {
         Debian:*|Debian-Security:*)
           e=${e#*:}
           case "$e" in
-            */*) if [ -z "${e%%/*}" ] || [[ "${e%%/*}" =~ ^13([.-]|$) ]]; then debian=1; fi ;;
+            */*) if [ -n "${e%%/*}" ]; then
+                   if [[ "${e%%/*}" =~ ^13([.-]|$) ]]; then debian=1; fi
+                 else
+                   case "${e#*/}" in testing*|unstable*|experimental*|oldstable*) ;; *) debian=1 ;; esac
+                 fi ;;
+            testing*|unstable*|experimental*|oldstable*) ;;
             *) debian=1 ;;
           esac ;;
       esac
@@ -2951,6 +2967,24 @@ pakete_entfernen() {
   if ! offene_laeufe_aufloesen; then
     unklar="$unklar; abgebrochene apt-Läufe nicht belegt (apt-Protokoll nicht lesbar, nicht so weit zurück oder Zustand nicht schreibbar): $(tr '\n' ' ' < "$ZUSTAND/apt-offen.txt" 2>/dev/null); was sie installiert haben, bleibt stehen ('uninstall --pakete-behalten' schließt ohne sie ab)"
   fi
+  # ab 0.4.19 (F-05): ohne lesbare Paketdatenbank sagt paket_da für jedes Paket "nein", und bis 0.4.18 hieß das "keine
+  # Pakete zu entfernen". Nach der Nachsicht 2 (GP1-N05, GP2-N04) vor dem Kürzen von pakete-unbelegt.txt: die Liste bleibt
+  if ! dpkg_lesbar; then
+    meldung "Warnung: die Paketdatenbank lässt sich nicht lesen (dpkg-query); die Pakete der Installation bleiben"
+    alle=$(sort -u "$ZUSTAND/pakete-geplant.txt" 2>/dev/null | comm -23 - "$ZUSTAND/pakete-vorher.txt" || true)
+    unklar="$unklar; Paketdatenbank nicht lesbar"
+    if [ -s "$ZUSTAND/pakete-unbelegt.txt" ]; then unklar="$unklar; ohne Beleg im apt-Protokoll, stehen gelassen: $(tr '\n' ' ' < "$ZUSTAND/pakete-unbelegt.txt")"; fi
+    pakete_liste_schreiben "$(tr '\n' ' ' <<< "$alle")" "$unklar"
+    return 0
+  fi
+  # liegt die Merkdatei aus 0.4.17 oder 0.4.18 noch (nicht belegt), entfernt der Rückbau nichts: der Plan kann Pakete eines
+  # anderen Laufs nennen (nach der Nachsicht 2)
+  if [ -e "$ZUSTAND/.manuell-vorher-lauf" ]; then
+    meldung "Warnung: der Plan aus einem abgebrochenen Lauf einer früheren Fassung ist nicht belegt; die Pakete der Installation bleiben"
+    alle=$(sort -u "$ZUSTAND/pakete-geplant.txt" 2>/dev/null | comm -23 - "$ZUSTAND/pakete-vorher.txt" || true)
+    pakete_liste_schreiben "$(tr '\n' ' ' <<< "$alle")" "$unklar; Plan einer früheren Fassung nicht belegt"
+    return 0
+  fi
   # nach den Gegenproben (GP1-07, GP2-03): Pakete aus Plänen von 0.4.17 und 0.4.18 ohne Beleg bleiben und werden genannt;
   # nach der Nachsicht 1 (GP2-N01) nur, solange sie installiert oder halb installiert sind, und leer entfällt die Liste
   if [ -e "$ZUSTAND/pakete-unbelegt.txt" ]; then
@@ -2967,15 +3001,6 @@ pakete_entfernen() {
   fi
   if [ -s "$ZUSTAND/pakete-unbelegt.txt" ]; then
     unklar="$unklar; ohne Beleg im apt-Protokoll aus einem abgebrochenen Lauf einer früheren Fassung, deshalb stehen gelassen: $(tr '\n' ' ' < "$ZUSTAND/pakete-unbelegt.txt")('uninstall --pakete-behalten' schließt ohne sie ab)"
-  fi
-  # ab 0.4.19 (F-05): ohne lesbare Paketdatenbank sagt paket_da für jedes Paket "nein", und bis 0.4.18 hieß das "keine
-  # Pakete zu entfernen"
-  if ! dpkg_lesbar; then
-    meldung "Warnung: die Paketdatenbank lässt sich nicht lesen (dpkg-query); die Pakete der Installation bleiben"
-    alle=$(sort -u "$ZUSTAND/pakete-geplant.txt" 2>/dev/null | comm -23 - "$ZUSTAND/pakete-vorher.txt" || true)
-    unklar="$unklar; Paketdatenbank nicht lesbar"
-    pakete_liste_schreiben "$(tr '\n' ' ' <<< "$alle")" "$unklar"
-    return 0
   fi
   if [ -s "$ZUSTAND/pakete-geplant.txt" ]; then
     # ab 0.4.17 nur, was die Installation geplant hat (der Plan von apt enthält auch die Abhängigkeiten): in
