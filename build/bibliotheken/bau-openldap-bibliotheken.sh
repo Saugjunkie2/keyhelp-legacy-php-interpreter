@@ -1,5 +1,13 @@
 #!/bin/bash
-# bau-openldap-bibliotheken.sh - Version 1.3 (2026-11-27)
+# bau-openldap-bibliotheken.sh - Version 1.4 (2026-12-01)
+# 1.4: ein vorhandenes Ergebnis prüft die gemeinsame Prüfung khli_ergebnis_pruefen aus ergebnis-pruefen.sh:
+#      zu QUELLE, REZEPT und SHA256SUMS die neue Datei INHALT mit allen Einträgen unter stage/, Dateiarten und
+#      Zielen der Verknüpfungen (etwa libldap-2.5.so.0); ein zusätzlicher Ordner, eine zusätzliche oder
+#      umgelegte Verknüpfung oder eine andere Dateiart ergibt Exit 3. Nach dem Bau schreibt
+#      khli_ergebnis_abschliessen INHALT und SHA256SUMS, danach wird das neue Ergebnis sofort so geprüft
+#      (Exit 1 bei Abweichung). Das Rezept bildet khli_rezept im selben Format wie bisher. Ergebnisse älterer
+#      Fassungen haben kein INHALT und ein anderes REZEPT: Exit 3, neu bauen (Drittprüfung vom 01.12.2026,
+#      F-12). Am Bau selbst ändert das nichts.
 # 1.3: ein vorhandenes Ergebnis gilt nur, wenn QUELLE und REZEPT (SHA-256 dieser Bauanleitung, Compiler,
 #      Architektur) passen, sha256sum -c SHA256SUMS stimmt und jede Datei des Ergebnisses in SHA256SUMS
 #      steht; sonst Exit 3 (Drittprüfung vom 27.11.2026, D-017). Den Ergebnisordner leerte das Skript schon
@@ -18,9 +26,10 @@
 # Läuft IN der Chroot als root, über scripts/lab/khli-im-chroot.sh:
 #   bash /khli/baum/build/bibliotheken/bau-openldap-bibliotheken.sh
 # Ergebnis: /khli/aus/ergebnis/openldap/stage/usr/lib/x86_64-linux-gnu/lib{ldap,lber}-2.5.so.0*, dazu
-# QUELLE, REZEPT und SHA256SUMS
-# Exit 0 bei Erfolg oder bei einem vorhandenen Ergebnis derselben Fassung, nach demselben Rezept und mit
-# stimmender SHA256SUMS (dann ohne Bau); jedes andere vorhandene Ergebnis: Exit 3; 1 Baufehler.
+# QUELLE, REZEPT, INHALT und SHA256SUMS
+# Exit 0 bei Erfolg oder bei einem vorhandenen Ergebnis derselben Fassung, nach demselben Rezept, mit
+# stimmendem INHALT und stimmender SHA256SUMS (dann ohne Bau); jedes andere vorhandene Ergebnis: Exit 3;
+# 1 Baufehler.
 set -euo pipefail
 exec </dev/null
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
@@ -30,39 +39,16 @@ quelle=openldap
 version=2.5.13+dfsg-5
 ergebnis=/khli/aus/ergebnis/openldap
 kennung="$quelle $version"
-skript_sha256=$(sha256sum < "${BASH_SOURCE[0]}" | cut -c1-64)
+# gemeinsame Prüfung und Rezept für Bau und Zusammenbau (F-12)
+# shellcheck source=build/bibliotheken/ergebnis-pruefen.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/ergebnis-pruefen.sh"
 # Rezept des Ergebnisses (Datei REZEPT): Fassung dieser Bauanleitung, Schalter (hier fest im Skript),
 # Compiler, Architektur
-rezept() {
-  local cc
-  cc=$(gcc --version 2> /dev/null) || cc='gcc fehlt'
-  printf 'skript=%s; schalter=fest; compiler=%s; architektur=%s\n' \
-    "$skript_sha256" "${cc%%$'\n'*}" "$(dpkg --print-architecture)"
-}
-# stimmt jede Datei mit SHA256SUMS, und steht jede Datei des Ergebnisses darin?
-ergebnis_gilt() {
-  local liste ist
-  (cd "$ergebnis" && sha256sum --quiet --strict -c SHA256SUMS >&2) || return 1
-  liste=$(sed -E 's/^[0-9a-f]{64} [ *](\.\/)?//' "$ergebnis/SHA256SUMS" | LC_ALL=C sort)
-  ist=$(cd "$ergebnis" && find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
-  [ "$liste" = "$ist" ]
-}
-if [ -f "$ergebnis/SHA256SUMS" ]; then
-  if [ "$(cat "$ergebnis/QUELLE" 2>/dev/null)" != "$kennung" ]; then
-    echo "bau-openldap-bibliotheken: $ergebnis gehört zu $(cat "$ergebnis/QUELLE" 2>/dev/null || echo 'einer unbekannten Quelle'), verlangt ist $kennung; den Ordner entfernen, dann neu bauen" >&2
-    exit 3
-  fi
-  soll=$(rezept)
-  alt=$(cat "$ergebnis/REZEPT" 2>/dev/null) || alt=''
-  if [ "$alt" != "$soll" ]; then
-    echo "bau-openldap-bibliotheken: $ergebnis passt nicht zum Rezept (vorhanden: ${alt:-keine Datei REZEPT}), verlangt ist das Rezept $soll; den Ordner entfernen, dann neu bauen" >&2
-    exit 3
-  fi
-  if ! ergebnis_gilt; then
-    echo "bau-openldap-bibliotheken: $ergebnis stimmt nicht mit seiner SHA256SUMS überein oder enthält Dateien, die darin fehlen; den Ordner entfernen, dann neu bauen" >&2
-    exit 3
-  fi
-  echo "bau-openldap-bibliotheken: $ergebnis vorhanden ($kennung), Rezept und SHA256SUMS stimmen, nichts zu tun"
+soll=$(khli_rezept "${BASH_SOURCE[0]}" fest)
+# irgendeine SHA256SUMS heißt: ein Ergebnis liegt vor und muss die ganze Prüfung bestehen
+if [ -e "$ergebnis/SHA256SUMS" ] || [ -L "$ergebnis/SHA256SUMS" ]; then
+  khli_ergebnis_pruefen bau-openldap-bibliotheken "$ergebnis" "$kennung" "$soll" || exit 3
+  echo "bau-openldap-bibliotheken: $ergebnis vorhanden ($kennung), Rezept, INHALT und SHA256SUMS stimmen, nichts zu tun"
   exit 0
 fi
 bau=/khli/aus/bau/openldap
@@ -93,6 +79,8 @@ cp quellen.sha256 configure-aufruf.txt "$ergebnis/"
 cp "$verz/debian/copyright" "$ergebnis/copyright"
 cp "$verz/debian/changelog" "$ergebnis/changelog"
 printf '%s\n' "$kennung" > "$ergebnis/QUELLE"
-rezept > "$ergebnis/REZEPT"
-(cd "$ergebnis" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+printf '%s\n' "$soll" > "$ergebnis/REZEPT"
+khli_ergebnis_abschliessen "$ergebnis" || { echo "bau-openldap-bibliotheken: INHALT und SHA256SUMS nicht geschrieben" >&2; exit 1; }
+khli_ergebnis_pruefen bau-openldap-bibliotheken "$ergebnis" "$kennung" "$soll" \
+  || { rm -f "$ergebnis/SHA256SUMS"; echo "bau-openldap-bibliotheken: das neue Ergebnis besteht die eigene Prüfung nicht" >&2; exit 1; }
 ls -la "$ergebnis/stage/usr/lib/x86_64-linux-gnu/"

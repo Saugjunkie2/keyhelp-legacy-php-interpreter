@@ -1,5 +1,12 @@
 #!/bin/bash
-# bau-debianquelle.sh - Version 1.4 (2026-11-27)
+# bau-debianquelle.sh - Version 1.5 (2026-12-01)
+# 1.5: ein vorhandenes Ergebnis prüft die gemeinsame Prüfung khli_ergebnis_pruefen aus ergebnis-pruefen.sh:
+#      zu QUELLE, REZEPT und SHA256SUMS die neue Datei INHALT mit allen Einträgen, Dateiarten und Zielen der
+#      Verknüpfungen; ein zusätzlicher Ordner, eine zusätzliche oder umgelegte Verknüpfung oder eine andere
+#      Dateiart ergibt Exit 3. Nach dem Bau schreibt khli_ergebnis_abschliessen INHALT und SHA256SUMS über alle
+#      regulären Dateien, danach wird das neue Ergebnis sofort so geprüft (Exit 1 bei Abweichung). Das Rezept
+#      bildet khli_rezept im selben Format wie bisher. Ergebnisse älterer Fassungen haben kein INHALT und ein
+#      anderes REZEPT: Exit 3, neu bauen (Drittprüfung vom 01.12.2026, F-12). Am Bau selbst ändert das nichts.
 # 1.4: ein vorhandenes Ergebnis gilt nur, wenn QUELLE und REZEPT (SHA-256 dieser Bauanleitung, Schalter,
 #      Compiler, Architektur) zum Aufruf passen, sha256sum -c SHA256SUMS stimmt und jede Datei des
 #      Ergebnisses in SHA256SUMS steht; sonst Exit 3. Vor jedem Bau wird auch der Ergebnisordner geleert,
@@ -20,9 +27,10 @@
 # Herkunft: apt-get source aus deb.debian.org (bookworm, bookworm-updates, bookworm-security);
 # apt prüft die Signatur der Release-Datei und die Prüfsummen der Quelldateien.
 # Ergebnis: /khli/aus/bau/<quellpaket>/ mit Quellen, Bauprotokoll und .deb-Dateien,
-#           /khli/aus/ergebnis/<quellpaket>/ mit .deb, .buildinfo, .changes, QUELLE, REZEPT und SHA256SUMS.
-# Exit 0 bei Erfolg; ein vorhandenes Ergebnis derselben Quelle und Fassung, nach demselben Rezept und mit
-# stimmender SHA256SUMS wird nicht neu gebaut (Exit 0 mit Hinweis); jedes andere vorhandene Ergebnis
+#           /khli/aus/ergebnis/<quellpaket>/ mit .deb, .buildinfo, .changes, QUELLE, REZEPT, INHALT
+#           und SHA256SUMS.
+# Exit 0 bei Erfolg; ein vorhandenes Ergebnis derselben Quelle und Fassung, nach demselben Rezept, mit
+# stimmendem INHALT und stimmender SHA256SUMS wird nicht neu gebaut (Exit 0 mit Hinweis); jedes andere vorhandene Ergebnis
 # (SHA256SUMS vorhanden): Exit 3; 1 Baufehler oder fehlendes Argument, 2 ungültiges Argument.
 set -euo pipefail
 exec </dev/null
@@ -44,38 +52,15 @@ case "${3:-}" in
 esac
 ergebnis=/khli/aus/ergebnis/$quelle
 kennung="$quelle $version"
-skript_sha256=$(sha256sum < "${BASH_SOURCE[0]}" | cut -c1-64)
+# gemeinsame Prüfung und Rezept für Bau und Zusammenbau (F-12)
+# shellcheck source=build/bibliotheken/ergebnis-pruefen.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/ergebnis-pruefen.sh"
 # Rezept des Ergebnisses (Datei REZEPT): Fassung dieser Bauanleitung, Schalter, Compiler, Architektur
-rezept() {
-  local cc
-  cc=$(gcc --version 2> /dev/null) || cc='gcc fehlt'
-  printf 'skript=%s; schalter=%s; compiler=%s; architektur=%s\n' \
-    "$skript_sha256" "$schalter" "${cc%%$'\n'*}" "$(dpkg --print-architecture)"
-}
-# stimmt jede Datei mit SHA256SUMS, und steht jede Datei des Ergebnisses darin?
-ergebnis_gilt() {
-  local liste ist
-  (cd "$ergebnis" && sha256sum --quiet --strict -c SHA256SUMS >&2) || return 1
-  liste=$(sed -E 's/^[0-9a-f]{64} [ *](\.\/)?//' "$ergebnis/SHA256SUMS" | LC_ALL=C sort)
-  ist=$(cd "$ergebnis" && find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort)
-  [ "$liste" = "$ist" ]
-}
-if [ -f "$ergebnis/SHA256SUMS" ]; then
-  if [ "$(cat "$ergebnis/QUELLE" 2>/dev/null)" != "$kennung" ]; then
-    echo "bau-debianquelle: $ergebnis gehört zu $(cat "$ergebnis/QUELLE" 2>/dev/null || echo 'einer unbekannten Quelle'), verlangt ist $kennung; den Ordner entfernen, dann neu bauen" >&2
-    exit 3
-  fi
-  soll=$(rezept)
-  alt=$(cat "$ergebnis/REZEPT" 2>/dev/null) || alt=''
-  if [ "$alt" != "$soll" ]; then
-    echo "bau-debianquelle: $ergebnis passt nicht zum Rezept (vorhanden: ${alt:-keine Datei REZEPT}), verlangt ist das Rezept $soll; den Ordner entfernen, dann neu bauen" >&2
-    exit 3
-  fi
-  if ! ergebnis_gilt; then
-    echo "bau-debianquelle: $ergebnis stimmt nicht mit seiner SHA256SUMS überein oder enthält Dateien, die darin fehlen; den Ordner entfernen, dann neu bauen" >&2
-    exit 3
-  fi
-  echo "bau-debianquelle: $ergebnis vorhanden ($kennung), Rezept und SHA256SUMS stimmen, nichts zu tun"
+soll=$(khli_rezept "${BASH_SOURCE[0]}" "$schalter")
+# irgendeine SHA256SUMS heißt: ein Ergebnis liegt vor und muss die ganze Prüfung bestehen
+if [ -e "$ergebnis/SHA256SUMS" ] || [ -L "$ergebnis/SHA256SUMS" ]; then
+  khli_ergebnis_pruefen bau-debianquelle "$ergebnis" "$kennung" "$soll" || exit 3
+  echo "bau-debianquelle: $ergebnis vorhanden ($kennung), Rezept, INHALT und SHA256SUMS stimmen, nichts zu tun"
   exit 0
 fi
 bau=/khli/aus/bau/$quelle
@@ -102,6 +87,8 @@ cp ./*.deb ./*.buildinfo ./*.changes quellen.sha256 "$ergebnis/"
 cp "$verz/debian/copyright" "$ergebnis/copyright"
 cp "$verz/debian/changelog" "$ergebnis/changelog"
 printf '%s\n' "$kennung" > "$ergebnis/QUELLE"
-rezept > "$ergebnis/REZEPT"
-(cd "$ergebnis" && sha256sum ./*.deb ./*.buildinfo ./*.changes quellen.sha256 copyright changelog QUELLE REZEPT > SHA256SUMS)
+printf '%s\n' "$soll" > "$ergebnis/REZEPT"
+khli_ergebnis_abschliessen "$ergebnis" || { echo "bau-debianquelle: INHALT und SHA256SUMS nicht geschrieben" >&2; exit 1; }
+khli_ergebnis_pruefen bau-debianquelle "$ergebnis" "$kennung" "$soll" \
+  || { rm -f "$ergebnis/SHA256SUMS"; echo "bau-debianquelle: das neue Ergebnis besteht die eigene Prüfung nicht" >&2; exit 1; }
 ls -la "$ergebnis"
