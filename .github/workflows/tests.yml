@@ -1,8 +1,11 @@
 # Öffentliche Tests (Drittprüfung vom 26.11.2026, F-021). Die Tests des Installers auf einem Server mit
 # KeyHelp laufen weiter auf einem Testserver von Retrowork (tests/ende-zu-ende.sh, docs/bau.md).
 # Seit 27.11.2026 (Drittprüfung D-031): Actions auf einen Commit gepinnt, Zeitgrenze je Job, Job syntax mit
-# bash -n und ShellCheck (Schwelle error) für alle versionierten Shell-Skripte. Den Installer selbst prüft
-# die CI damit nur auf Syntax; tests/werkzeuge-test.sh startet eine Attrappe.
+# bash -n und ShellCheck (Schwelle error) für alle versionierten Shell-Skripte.
+# Seit 01.12.2026 (Drittprüfung zu 0.4.18, R-05): tests/installer-eingang.sh startet den echten Installer im Job
+# "als root unter Debian 13" für Fälle, die vor jedem Download und ohne KeyHelp enden. Alles ab einem gültigen
+# Originalpaket von KeyHelp (Archivprüfung, Pakete, Entpacken, update, Rückbau) prüft die CI nicht; dort startet
+# tests/werkzeuge-test.sh eine Attrappe.
 name: Tests
 
 on:
@@ -69,6 +72,10 @@ jobs:
       - run: apt-get update -q && apt-get install -y -q --no-install-recommends openssl ca-certificates git
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: bash tests/werkzeuge-test.sh
+      # der echte Installer als root, ohne KeyHelp und ohne Netz: falsche Aufrufe, check, status und uninstall
+      # ohne Installation, install und update ohne KeyHelp, ein fehlendes und ein falsches Originalpaket
+      - name: Eingangsfälle des echten Installers (ohne KeyHelp, ohne Download)
+        run: bash tests/installer-eingang.sh
 
   herkunft:
     name: Herkunft des Quellpakets uw-imap

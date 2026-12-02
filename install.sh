@@ -4,10 +4,11 @@
 # https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter
 # Copyright 2026 Retrowork. Lizenz: Apache License 2.0, siehe LICENSE und NOTICE.
 #
-# Installiert oder aktualisiert PHP 5.6 auf einem KeyHelp-Server mit Debian 13, als root:
+# Installiert oder aktualisiert PHP 5.6 auf einem KeyHelp-Server mit Debian 13, als root. Für die erste Installation
+# empfohlen: dieses Skript vor dem Start mit dem Prüfweg aus dem README prüfen (docs/signatur.md, Abschnitt
+# „Die Grenze: das erste Skript", oder die Seite des zweiten Kanals
+# https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/). Bequemer, aber ohne diese Prüfung vor dem Start:
 #   curl -fsSL https://github.com/Saugjunkie2/keyhelp-legacy-php-interpreter/releases/latest/download/install.sh | bash
-# Wer dieses Skript selbst prüfen will, bevor es als root läuft: docs/signatur.md, Abschnitt „Die Grenze:
-# das erste Skript", oder die Seite des zweiten Kanals https://lizenz.retrowork.de/keyhelp-legacy-php-interpreter/
 # Hilfe: bash install.sh --hilfe
 #
 # Ablauf: lädt die signierte Liste SHA256SUMS des Releases und prüft ihre Ed25519-Signatur mit dem
