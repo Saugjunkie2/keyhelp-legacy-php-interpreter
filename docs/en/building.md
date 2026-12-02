@@ -1,6 +1,6 @@
 # Building the supplement
 
-Applies to supplement 1.1.0 and the build recipes in `build/` in their versions of 1 December 2026, which are in preparation for 0.4.19 (`bau-debianquelle.sh` and `bau-imagemagick6.sh` 1.5, `bau-openldap-bibliotheken.sh` 1.4, `bau-uwimap.sh` 1.3, `ergebnis-pruefen.sh` 1.0, `ergaenzung-bauen.sh` 1.4). Supplement 1.1.0 stays unchanged; a rebuild is not necessary. [Deutsche Fassung](../bau.md)
+Applies to supplement 1.1.0 and the build recipes in `build/` in their versions of 1 December 2026, as of release 0.4.19 (`bau-debianquelle.sh` and `bau-imagemagick6.sh` 1.5, `bau-openldap-bibliotheken.sh` 1.4, `bau-uwimap.sh` 1.3, `ergebnis-pruefen.sh` 1.0, `ergaenzung-bauen.sh` 1.4). Supplement 1.1.0 stays unchanged; a rebuild is not necessary. [Deutsche Fassung](../bau.md)
 
 ## What is built and why
 

@@ -1,6 +1,6 @@
 # Bau des Ergänzungssatzes
 
-Gilt für den Ergänzungssatz 1.1.0 und die Bauanleitungen unter `build/` in den Fassungen vom 01.12.2026, die für 0.4.19 in Vorbereitung sind (`bau-debianquelle.sh` und `bau-imagemagick6.sh` 1.5, `bau-openldap-bibliotheken.sh` 1.4, `bau-uwimap.sh` 1.3, `ergebnis-pruefen.sh` 1.0, `ergaenzung-bauen.sh` 1.4). Der Ergänzungssatz 1.1.0 bleibt unverändert; ein Neubau ist nicht nötig. [English version](en/building.md)
+Gilt für den Ergänzungssatz 1.1.0 und die Bauanleitungen unter `build/` in den Fassungen vom 01.12.2026, Stand von Release 0.4.19 (`bau-debianquelle.sh` und `bau-imagemagick6.sh` 1.5, `bau-openldap-bibliotheken.sh` 1.4, `bau-uwimap.sh` 1.3, `ergebnis-pruefen.sh` 1.0, `ergaenzung-bauen.sh` 1.4). Der Ergänzungssatz 1.1.0 bleibt unverändert; ein Neubau ist nicht nötig. [English version](en/building.md)
 
 ## Was gebaut wird und warum
 

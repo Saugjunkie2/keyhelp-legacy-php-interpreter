@@ -1,6 +1,6 @@
 # Betrieb: PHP 5.6 für KeyHelp unter Debian 13
 
-Gilt für die Fassung 0.4.19, die in Vorbereitung ist: Installer `khli-php56.sh` 0.4.19, Ergänzungssatz 1.1.0, `install.sh` 1.3.0; dieses Repository zeigt schon ihren Stand. Das aktuelle Release ist noch 0.4.18 (Installer 0.4.18, `install.sh` 1.2.0); wo es sich unterscheidet, steht es im [CHANGELOG.md](../CHANGELOG.md). [English version](en/operation.md)
+Gilt für Release 0.4.19 vom 02.12.2026: Installer `khli-php56.sh` 0.4.19, Ergänzungssatz 1.1.0, `install.sh` 1.3.0. Was sich gegenüber früheren Releases geändert hat, steht im [CHANGELOG.md](../CHANGELOG.md). [English version](en/operation.md)
 
 ## Kurzfassung
 
@@ -288,6 +288,7 @@ Neu durch dieses Projekt:
 - Der Installer prüft, ob KeyHelp da ist, aber nicht dessen Fassung; geprüft ist er mit KeyHelp 26.2 (Build 3756).
 - Welche Pakete die Installation installiert hat, belegt allein das apt-Protokoll (`/var/log/apt/history.log` und die rotierten Dateien; Debians Voreinstellung hält zwölf Monate). Ist es nicht lesbar, oder reicht es nicht bis zur Zeit eines offenen Laufs zurück (rotiert, gelöscht, abgeschaltet), bleiben die Pakete stehen und `uninstall` meldet sie (`RUECKBAU=pakete_offen`, Liste, Abschluss mit `--pakete-behalten`); das ist die sichere Richtung. Bis 0.4.18 galten nach einem Abbruch vor dem Abgleich alle geplanten Pakete als eigene (D-006, Teil B); ab 0.4.19 gelten nur noch Pakete aus dem Block des eigenen Laufs, die bei der Auflösung installiert oder halb installiert sind, und keins, das ein anderer Lauf später installiert hat. Das ist nur teilweise behoben: Ein Paket, das jemand zwischen dem Abbruch und der Auflösung direkt mit `dpkg` installiert, hinterlässt keinen Block und lässt sich von einem eigenen nicht unterscheiden; `uninstall` kann es entfernen, soweit dpkg nichts dagegen hat.
 - SIGKILL oder ein Stromausfall zwischen dem Anhalten des Dienstes und dem Vermerk `RUECKBAU=begonnen` lassen den Dienst aus; die EXIT-Falle, die ihn sonst wieder startet, läuft dann nicht (`systemctl restart keyhelp-php56-fpm`).
+- Wird `/var/lib/khli-php56/zustand.env` mitten in `uninstall` unlesbar (praktisch nur bei einem Lesefehler der Platte), endet `uninstall` mit Exit 4 ohne eigene Meldung, bevor es den Dienst anhält oder etwas entfernt; der Interpreter bleibt installiert. Vorgemerkt für die nächste Fassung.
 - `check` ist eine Teilprüfung: Die übrigen Dateien des Originalpakets und `etc/` stehen in keinem Sollmanifest (siehe [Prüfen](#prüfen)).
 - Für `service` und KeyHelps eigene Skripte gibt es keine harte Frist; die Aufrufe in `check` und `mysql` haben eine.
 - Die Prüfung der übrigen Interpreter vor dem Entfernen von Paketen sieht eine Bibliothek nicht, die ein Interpreter nur über `LD_LIBRARY_PATH` in seinem Startskript findet.

@@ -1,6 +1,6 @@
 # Operation: PHP 5.6 for KeyHelp on Debian 13
 
-Applies to version 0.4.19, which is in preparation: installer `khli-php56.sh` 0.4.19, supplement 1.1.0, `install.sh` 1.3.0; this repository already shows its state. The current release is still 0.4.18 (installer 0.4.18, `install.sh` 1.2.0); where it differs, [CHANGELOG.md](../../CHANGELOG.md) says so. [Deutsche Fassung](../betrieb.md). The scripts print their messages in German; the German manual quotes them verbatim.
+Applies to release 0.4.19 of 2 December 2026: installer `khli-php56.sh` 0.4.19, supplement 1.1.0, `install.sh` 1.3.0. What changed compared with earlier releases is in [CHANGELOG.md](../../CHANGELOG.md). [Deutsche Fassung](../betrieb.md). The scripts print their messages in German; the German manual quotes them verbatim.
 
 ## Summary
 
@@ -290,6 +290,7 @@ New with this project:
 - The installer checks that KeyHelp is present, but not its version; it is tested with KeyHelp 26.2 (build 3756).
 - Which packages the installation installed is shown by the apt log alone (`/var/log/apt/history.log` and the rotated files; Debian's default keeps twelve months). If it is not readable, or does not reach back to the time of an open run (rotated, deleted, switched off), the packages stay and `uninstall` reports them (`RUECKBAU=pakete_offen`, list, completion with `--pakete-behalten`); that is the safe direction. Up to 0.4.18, after an abort before the comparison all planned packages counted as its own (D-006, part B); from 0.4.19 only packages from the block of the run itself count, those installed or half installed at the time of resolution, and none that another run installed later. This is only partly fixed: a package that someone installs directly with `dpkg` between the abort and the resolution leaves no block and cannot be told apart from its own; `uninstall` may remove it as far as dpkg allows.
 - SIGKILL or a power failure between stopping the service and the mark `RUECKBAU=begonnen` leave the service off; the EXIT trap that otherwise starts it again does not run then (`systemctl restart keyhelp-php56-fpm`).
+- If `/var/lib/khli-php56/zustand.env` becomes unreadable in the middle of `uninstall` (in practice only with a read error of the disk), `uninstall` ends with exit code 4 without a message of its own, before it stops the service or removes anything; the interpreter stays installed. Noted for the next version.
 - `check` is a partial check: the other files of the original package and `etc/` are in no reference manifest (see [Check](#check)).
 - There is no hard time limit for `service` and KeyHelp's own scripts; the calls in `check` and `mysql` have one.
 - The check of the other interpreters before removing packages does not see a library that an interpreter finds only through `LD_LIBRARY_PATH` in its start script.

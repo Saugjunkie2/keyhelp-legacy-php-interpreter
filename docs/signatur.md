@@ -1,6 +1,6 @@
 # Signaturen und Manipulationsschutz
 
-Gilt für die Fassung 0.4.19, die in Vorbereitung ist: `install.sh` 1.3.0 und die Werkzeuge unter `werkzeuge/` (`freigabe-eintragen.sh` 1.4.0, `release-pruefen.sh` und `release-bauen.sh` 1.3.0); das aktuelle Release 0.4.18 hat noch `install.sh` 1.2.0, und was sich unterscheidet, steht im [CHANGELOG.md](../CHANGELOG.md). Was für ältere Fassungen von `install.sh` gilt, steht beim zweiten Kanal. [English version](en/signing.md)
+Gilt für Release 0.4.19 vom 02.12.2026: `install.sh` 1.3.0 und die Werkzeuge unter `werkzeuge/` (`freigabe-eintragen.sh` 1.4.0, `release-pruefen.sh` und `release-bauen.sh` 1.3.0); was sich gegenüber früheren Releases geändert hat, steht im [CHANGELOG.md](../CHANGELOG.md). Was für ältere Fassungen von `install.sh` gilt, steht beim zweiten Kanal. [English version](en/signing.md)
 
 Ziel: Wer dieses Projekt installiert, soll prüfen können, dass ein Release von Retrowork kommt und nicht verändert wurde. Dafür gibt es Signaturen, keine verschlüsselte Lizenzabfrage; der Code bleibt lesbar.
 

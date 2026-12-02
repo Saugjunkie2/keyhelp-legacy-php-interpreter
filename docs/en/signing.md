@@ -1,6 +1,6 @@
 # Signatures and tamper protection
 
-Applies to version 0.4.19, which is in preparation: `install.sh` 1.3.0 and the tools in `werkzeuge/` (`freigabe-eintragen.sh` 1.4.0, `release-pruefen.sh` and `release-bauen.sh` 1.3.0); the current release 0.4.18 still has `install.sh` 1.2.0, and what differs is listed in [CHANGELOG.md](../../CHANGELOG.md). What applies to older versions of `install.sh` is described with the second channel. [Deutsche Fassung](../signatur.md)
+Applies to release 0.4.19 of 2 December 2026: `install.sh` 1.3.0 and the tools in `werkzeuge/` (`freigabe-eintragen.sh` 1.4.0, `release-pruefen.sh` and `release-bauen.sh` 1.3.0); what changed compared with earlier releases is listed in [CHANGELOG.md](../../CHANGELOG.md). What applies to older versions of `install.sh` is described with the second channel. [Deutsche Fassung](../signatur.md)
 
 Goal: anyone installing this project can verify that a release comes from Retrowork and has not been modified. This is done with signatures, not with an encrypted license check; the code stays readable.
 
