@@ -132,7 +132,14 @@
 #        ab (GP2-06); ein im selben Lauf geschriebener Vermerk RUECKBAU=begonnen kommt zurück, wenn noch nichts entfernt
 #        ist, Testabbruch rueckbau_nach_vermerk (GP2-08); check ohne Prozessersetzung (GP1-09); --module-merken
 #        übernimmt nur ohne andere Befunde, jede Zeile auf stderr von php -m ist eine Warnung (GP1-12); update und
-#        uninstall entfernen Kopien .khli-neu auch neben Prüfwerkzeug und Cron-Datei (GP2-10)
+#        uninstall entfernen Kopien .khli-neu auch neben Prüfwerkzeug und Cron-Datei (GP2-10). Nach der Nachsicht 1
+#        (E-0105): RUECKBAU_NEU steht vor dem Schreiben des Vermerks, so dass auch ein Signal während zustand_setzen ihn
+#        zurücksetzt, Testschalter KHLI_TEST_SIGNAL_SCHREIBEN (GP1-N01, GP2-08); eine Herkunft Debian oder Debian-Security
+#        ohne Fassung (Debian:stable-updates) ist keine Warnung, gewarnt wird bei fremder Kennung oder einer Fassung, die
+#        nicht mit 13 beginnt (GP1-N02); zusätzliche, nicht festgehaltene Erweiterungen gehen nicht durch ldd (GP1-N03);
+#        pakete-unbelegt.txt verliert Pakete, die nicht mehr installiert sind, und leer entfällt sie (GP2-N01); eine
+#        geänderte Datei unter bin/ oder sbin/, die keine ELF-Datei ist und die check nie ausführt (composer, pie, pear,
+#        Skripte), ist nur ein Hinweis; die vier Programme, Erweiterungen und ELF-Dateien bleiben Befunde (GP2-N02)
 # 0.4.18: Befunde der Drittprüfung vom 27.11.2026 (D-001 bis D-035) und der zwei Gegenproben danach (GP1, GP2):
 #        Prozesse des Dienstes über /proc, auch ohne PID-Datei, mit Arbeitsprozessen und gelöschtem Programm;
 #        uninstall hält den Dienst vor KeyHelps uninstall.sh an, entfernt nichts, solange einer läuft, und
@@ -396,6 +403,7 @@ STOPP_LIEF=0
 RUECKBAU_VORHER=""
 RUECKBAU_ZIEL_VORHER=""
 RUECKBAU_NEU=0
+TEST_SIGNAL_GESENDET=0
 DIENST_TAUB=0
 # check: Ende der Gesamtfrist (Sekunden der Shell), Frist je Aufruf und die geprüfte Modulliste aus dem einen php -m,
 # leer, solange php -m nicht ohne Warnung endete (0.4.19, F-08, F-09)
@@ -718,6 +726,19 @@ test_schritt() {
   meldung "Testschritt $1: $befehl"
   bash -c "$befehl" 9>&- || meldung "Testschritt endete mit einem Fehler"
   return 0
+}
+
+test_signal_beim_schreiben() {
+  # nur im Testmodus ohne KeyHelp und nur einmal je Lauf: zustand_setzen schickt diesem Prozess TERM, während seine
+  # signaltaube Teilshell schreibt, wenn einer der Schlüssel in "$@" KHLI_TEST_SIGNAL_SCHREIBEN ist; das Signal wirkt nach
+  # der Teilshell, noch in zustand_setzen (0.4.19 nach der Nachsicht 1, GP1-N01, GP2-08)
+  [ -n "${KHLI_TEST_SIGNAL_SCHREIBEN:-}" ] && [ "$TEST_SIGNAL_GESENDET" = 0 ] || return 1
+  { [ "$OHNE_KEYHELP" = 1 ] || [ "$(zustand_wert OHNE_KEYHELP)" = 1 ]; } && ! keyhelp_da || return 1
+  local paar
+  for paar in "$@"; do
+    if [ "${paar%%=*}" = "$KHLI_TEST_SIGNAL_SCHREIBEN" ]; then return 0; fi
+  done
+  return 1
 }
 
 test_zustand_scheitert() {
@@ -1077,9 +1098,11 @@ zustand_setzen() {
     muster="$muster${muster:+|}$k"
   done
   if test_zustand_scheitert "$@"; then ziel=/dev/full; fi
+  local signal_test=0
+  if test_signal_beim_schreiben "$@"; then signal_test=1; TEST_SIGNAL_GESENDET=1; meldung "Testsignal TERM während zustand_setzen"; fi
   while :; do
     rc=0
-    ( trap '' HUP INT TERM; zustand_schreiben "$muster" "$ziel" "$@" ) || rc=$?
+    ( trap '' HUP INT TERM; if [ "$signal_test" = 1 ]; then kill -TERM $$ 2>/dev/null || true; fi; zustand_schreiben "$muster" "$ziel" "$@" ) || rc=$?
     case "$rc" in
       0) return 0 ;;
       129|130|141|143) versuch=$((versuch + 1)); [ "$versuch" -lt 10 ] || break ;;
@@ -1415,15 +1438,20 @@ herkunft_auswerten() {
       quelle=${BASH_REMATCH[2]}
       quelle=${quelle% \[*\]}
     fi
-    # nach den Gegenproben (GP1-08): Herkunft Debian oder Debian-Security und Fassung 13 (13, 13.2, 13-updates) oder Suite
-    # trixie; Quellen von Debian 12, testing oder unstable gelten als fremd
+    # nach den Gegenproben (GP1-08) und der Nachsicht 1 (GP1-N02): Kennung Debian oder Debian-Security; apt druckt
+    # Kennung:Fassung/Suite und ohne Feld Version in der Release-Datei nur Kennung:Suite (trixie-updates:
+    # Debian:stable-updates). Ohne Fassung keine Warnung; mit Fassung muss sie mit 13 beginnen (13, 13.2, 13-updates);
+    # Quellen von Debian 12, testing oder unstable gelten als fremd
     debian=0
     while IFS= read -r e; do
       e=${e# }
       case "$e" in
         Debian:*|Debian-Security:*)
           e=${e#*:}
-          if [[ "${e%%/*}" =~ ^13([.-]|$) ]] || [[ "${e#*/}" =~ ^trixie ]]; then debian=1; fi ;;
+          case "$e" in
+            */*) if [ -z "${e%%/*}" ] || [[ "${e%%/*}" =~ ^13([.-]|$) ]]; then debian=1; fi ;;
+            *) debian=1 ;;
+          esac ;;
       esac
     done <<< "${quelle//,/$'\n'}"
     zeilen="$zeilen$name"$'\t'"$fassung"$'\t'"$quelle"$'\n'
@@ -2318,7 +2346,7 @@ dateien_pruefen() {
   # einmal; jede genannte Datei muss eine reguläre Datei mit diesem SHA-256 sein. Dateien, die dort dazugekommen sind,
   # sind nur ein Hinweis (etwa ein Loader). Bis dahin prüfte check die Programme nur auf ihre Art und die übrigen
   # Erweiterungen gar nicht, startete sie aber als root (ldd, php -m, php-fpm -t)
-  local t=$1 soll=$2 z h n f liste ist zus
+  local t=$1 soll=$2 z h n f liste ist zus art
   local re='^([0-9a-f]{64})  ((bin|sbin|lib/php/extensions)/[A-Za-z0-9._+@/-]+)$'
   if [ -L "$t" ] || [ ! -f "$t" ]; then echo "B:Tabelle der Originaldateien ($t) fehlt oder ist keine reguläre Datei; 'update --neu-aufbauen' legt sie neu an"; return 0; fi
   if [ "$(sha256sum < "$t" 2>/dev/null | cut -c1-64 || true)" != "$soll" ]; then echo "B:Tabelle der Originaldateien ($t) passt nicht zum SHA-256 im Zustand"; return 0; fi
@@ -2328,10 +2356,17 @@ dateien_pruefen() {
     n=${BASH_REMATCH[2]}
     case "/$n/" in */../*|*/./*|*//*) echo "B:Tabelle der Originaldateien: Pfad $n nicht zulässig"; continue ;; esac
     f=$ZIEL/$n
+    # nach der Nachsicht 1 (GP2-N02): die vier Programme, Erweiterungen und ELF-Dateien führt oder lädt check aus; eine
+    # andere Datei unter bin/ oder sbin/ (composer, pie, pear, phpize, php-config) nie, ihre Abweichung ist ein Hinweis
+    art=B
+    case "$n" in
+      bin/php|bin/php-cgi|bin/phpdbg|"sbin/$DIENST"|lib/php/extensions/*) ;;
+      *) if [ -L "$f" ] || [ ! -f "$f" ] || [ "$(head -c 4 -- "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)" != 7f454c46 ]; then art=H; fi ;;
+    esac
     if [ -L "$f" ] || [ ! -f "$f" ]; then
-      echo "B:$n fehlt oder ist keine reguläre Datei (Tabelle der Originaldateien)"
+      if [ "$art" = B ]; then echo "B:$n fehlt oder ist keine reguläre Datei (Tabelle der Originaldateien)"; else echo "H:$n fehlt oder ist keine reguläre Datei (Tabelle der Originaldateien; check führt sie nicht aus)"; fi
     elif [ "$(sha256sum < "$f" 2>/dev/null | cut -c1-64 || true)" != "$h" ]; then
-      echo "B:$n weicht vom Aufbau ab (Tabelle der Originaldateien)"
+      if [ "$art" = B ]; then echo "B:$n weicht vom Aufbau ab (Tabelle der Originaldateien)"; else echo "H:$n weicht vom Aufbau ab (keine ELF-Datei, check führt sie nicht aus; etwa nach 'composer self-update'; 'update --neu-aufbauen' legt das Original zurück)"; fi
     fi
   done < "$t"
   liste=$(cut -c67- "$t")
@@ -2545,18 +2580,24 @@ check_befehl() {
       meldung "check: $prog ist keine reguläre Datei"; befunde=$((befunde + 1)); integ=$((integ + 1))
     fi
   done
-  local f fehlt lout lrc
+  local f fehlt lout lrc dliste=""
   local warn="" warn_out="" mrc=0 liste="" module="" kern="" fehlen="" m mfehler soll ohne mlesbar=1 modvergleich=0
   local fpm frc=0
   if [ "$integ" -gt 0 ]; then
     meldung "check: Laufzeitprüfung (ldd, php -m, php-fpm -t) übersprungen, weil die Dateiprüfung $integ Befund(e) hat; 'update --neu-aufbauen' baut aus den geprüften Archiven neu auf"
   else
     frist_festlegen
+    # nach der Nachsicht 1 (GP1-N03): Erweiterungen, die nicht in der Tabelle der Originaldateien stehen (nur ein Hinweis
+    # oben), gehen nicht durch ldd; ohne Tabelle (Zustand vor 0.4.19) wie bisher alle
+    if [ -n "$(zustand_wert DATEIEN_SHA256)" ] && [ -f "$ZUSTAND/dateien.sha256" ]; then dliste=$(cut -c67- "$ZUSTAND/dateien.sha256"); fi
     # Die übrigen ICU-Bibliotheken finden einander nur über den RUNPATH von intl.so, schon im
     # Original unter Debian 12; geprüft wird deshalb intl.so selbst und die geänderte libicuuc.
     for f in "$ZIEL"/bin/php "$ZIEL"/bin/php-cgi "$ZIEL"/bin/phpdbg "$ZIEL/sbin/$DIENST" "$ZIEL"/$EXT/*.so "$ZIEL"/lib/icu/lib/libicuuc.so.69.1 "$ZIEL"/lib/khli/lib/*.so.*; do
       [ -L "$f" ] && continue
       [ -e "$f" ] || { meldung "check: ${f#"$ZIEL"/} fehlt"; befunde=$((befunde + 1)); continue; }
+      case "$f" in
+        "$ZIEL/$EXT/"*) if [ -n "$dliste" ] && ! grep -qxF -- "${f#"$ZIEL"/}" <<< "$dliste"; then continue; fi ;;
+      esac
       if [ "$SECONDS" -ge "$CHECK_ENDE" ]; then
         meldung "check: Gesamtfrist von $CHECK_GESAMT Sekunden für die Laufzeitprüfung abgelaufen; ldd ab ${f#"$ZIEL"/} nicht mehr geprüft"; befunde=$((befunde + 1)); break
       fi
@@ -2910,7 +2951,20 @@ pakete_entfernen() {
   if ! offene_laeufe_aufloesen; then
     unklar="$unklar; abgebrochene apt-Läufe nicht belegt (apt-Protokoll nicht lesbar, nicht so weit zurück oder Zustand nicht schreibbar): $(tr '\n' ' ' < "$ZUSTAND/apt-offen.txt" 2>/dev/null); was sie installiert haben, bleibt stehen ('uninstall --pakete-behalten' schließt ohne sie ab)"
   fi
-  # nach den Gegenproben (GP1-07, GP2-03): Pakete aus Plänen von 0.4.17 und 0.4.18 ohne Beleg bleiben und werden genannt
+  # nach den Gegenproben (GP1-07, GP2-03): Pakete aus Plänen von 0.4.17 und 0.4.18 ohne Beleg bleiben und werden genannt;
+  # nach der Nachsicht 1 (GP2-N01) nur, solange sie installiert oder halb installiert sind, und leer entfällt die Liste
+  if [ -e "$ZUSTAND/pakete-unbelegt.txt" ]; then
+    local ub="" u
+    while IFS= read -r u; do
+      [ -n "$u" ] || continue
+      case "$(paket_stand "$u")" in config-files|not-installed|fehlt) ;; *) ub="$ub$u"$'\n' ;; esac
+    done < "$ZUSTAND/pakete-unbelegt.txt"
+    if [ -z "$ub" ]; then
+      rm -f "$ZUSTAND/pakete-unbelegt.txt"
+    else
+      printf '%s' "$ub" > "$ZUSTAND/.liste" && mv -fT "$ZUSTAND/.liste" "$ZUSTAND/pakete-unbelegt.txt" || unklar="$unklar; pakete-unbelegt.txt nicht geschrieben"
+    fi
+  fi
   if [ -s "$ZUSTAND/pakete-unbelegt.txt" ]; then
     unklar="$unklar; ohne Beleg im apt-Protokoll aus einem abgebrochenen Lauf einer früheren Fassung, deshalb stehen gelassen: $(tr '\n' ' ' < "$ZUSTAND/pakete-unbelegt.txt")('uninstall --pakete-behalten' schließt ohne sie ab)"
   fi
@@ -3298,14 +3352,18 @@ uninstall_befehl() {
   # 0.4.18 nur den Ordner mit derselben Kennung (D-034), nach den Gegenproben mit Entstehungszeit (GP1-04, GP2-04)
   kennung=""
   if [ -d "$ZIEL" ]; then kennung=$(ordner_kennung "$ZIEL"); fi
+  # ab 0.4.19 nach den Gegenproben (GP2-08) und der Nachsicht 1 (GP1-N01): RUECKBAU_NEU steht schon vor dem Schreiben. Ein
+  # Signal während der signaltauben Teilshell von zustand_setzen wirkt gleich nach ihr, noch in zustand_setzen und noch in
+  # der Phase; die EXIT-Falle setzt den Vermerk dann auf den Wert davor zurück. Hatte die Teilshell noch nichts geschrieben,
+  # schreibt sie nur denselben Wert noch einmal
+  RUECKBAU_NEU=1
   if ! zustand_setzen RUECKBAU=begonnen "RUECKBAU_ZIEL=$kennung"; then
+    RUECKBAU_NEU=0
     STOPP_PHASE=""
     dienst_nach_abbruch "$lief"
     fehler "Zustand nicht schreibbar; nichts entfernt, $DIENST_STAND" 1
   fi
-  # ab 0.4.19 nach den Gegenproben (GP2-08): ein Signal während zustand_setzen wird erst danach wirksam, noch in der Phase;
-  # die EXIT-Falle setzt den eben geschriebenen Vermerk dann zurück, weil noch nichts entfernt ist
-  RUECKBAU_NEU=1
+  # Testabbruch unmittelbar nach dem Vermerk, noch in der Phase (GP2-08)
   testabbruch rueckbau_nach_vermerk
   STOPP_PHASE=""
   testabbruch rueckbau
